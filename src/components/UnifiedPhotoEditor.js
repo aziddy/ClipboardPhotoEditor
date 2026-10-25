@@ -11,7 +11,6 @@ import {
   Box,
   Button,
   Checkbox,
-  Divider,
   Flex,
   Grid,
   HStack,
@@ -22,15 +21,16 @@ import {
   SliderFilledTrack,
   SliderThumb,
   SliderTrack,
-  Switch,
   Text,
   Textarea,
   Tooltip,
   VStack,
   useBreakpointValue,
+  useColorMode,
   useToast,
 } from '@chakra-ui/react';
 import {
+  Aperture,
   ArrowDown,
   ArrowUp,
   Brush,
@@ -42,19 +42,22 @@ import {
   EyeOff,
   GripVertical,
   Hand,
+  ImageIcon,
   ImagePlus,
   Info,
-  Layers,
+  Link2,
   Maximize2,
+  Moon,
   MousePointer2,
   Plus,
   Redo2,
   RotateCcw,
   ScanText,
-  SlidersHorizontal,
+  Sun,
   Trash2,
   Type,
   Undo2,
+  Unlink2,
   Upload,
   X,
   ZoomIn,
@@ -69,6 +72,16 @@ import { useBrowserOcr } from '../utils/useBrowserOcr';
 import { isTextLayer, textSignature } from '../utils/textLayers';
 import { findTextAtPoint, useTextEditing } from '../utils/useTextEditing';
 import { InlineTextEditor, TextControls } from './TextEditing';
+import {
+  ChromeIconButton,
+  ColorSwatchInput,
+  MenuBar,
+  OptionsDivider,
+  OptionsLabel,
+  Panel,
+  ToolButton,
+  checkerboard,
+} from './EditorChrome';
 import {
   MAX_DIMENSION,
   applyLayerTransform,
@@ -121,14 +134,15 @@ const TOOLS = {
   TEXT: 'text',
 };
 
+// Tool strip order follows Photoshop; aria-labels stay the bare tool names.
 const TOOLBAR_TOOLS = [
   { tool: TOOLS.MOVE, icon: MousePointer2, label: 'Move' },
-  { tool: TOOLS.PAN, icon: Hand, label: 'Pan' },
+  { tool: TOOLS.CROP, icon: Crop, label: 'Crop' },
+  { tool: TOOLS.RESIZE, icon: Maximize2, label: 'Resize' },
   { tool: TOOLS.BRUSH, icon: Brush, label: 'Brush' },
   { tool: TOOLS.ERASER, icon: Eraser, label: 'Eraser' },
   { tool: TOOLS.TEXT, icon: Type, label: 'Text' },
-  { tool: TOOLS.CROP, icon: Crop, label: 'Crop' },
-  { tool: TOOLS.RESIZE, icon: Maximize2, label: 'Resize' },
+  { tool: TOOLS.PAN, icon: Hand, label: 'Pan' },
 ];
 
 // Number keys follow the toolbar order top to bottom.
@@ -151,7 +165,15 @@ const TOOL_SHORTCUT_KEYS = Object.entries(TOOL_SHORTCUTS)
 
 const SHORTCUT_TOOLTIP_MS = 1000;
 
+const PANEL_ITEMS = [
+  { id: 'properties', label: 'Properties' },
+  { id: 'layers', label: 'Layers' },
+  { id: 'ocr', label: 'Text Recognition' },
+  { id: 'export', label: 'Export' },
+];
+
 const TRANSFORM_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const SELECTION_COLOR = '#2680eb';
 
 const createDefaultViewOffset = () => ({ x: 0, y: 0 });
 
@@ -251,15 +273,23 @@ const CropOverlay = ({ doc, crop, viewport }) => {
       preserveAspectRatio="none"
       style={{ position: 'absolute', left: viewport.x, top: viewport.y, width: viewport.width, height: viewport.height, overflow: 'visible', pointerEvents: 'none' }}
     >
-      <g fill="rgba(15, 23, 42, 0.46)">
-        <rect width={doc.width} height={crop.y} />
-        <rect y={bottom} width={doc.width} height={doc.height - bottom} />
-        <rect y={crop.y} width={crop.x} height={crop.height} />
-        <rect x={right} y={crop.y} width={doc.width - right} height={crop.height} />
+      {/* One even-odd path avoids anti-aliased seams between separate shade rects. */}
+      <path
+        fill="rgba(0, 0, 0, 0.5)"
+        fillRule="evenodd"
+        d={`M0 0H${doc.width}V${doc.height}H0Z M${crop.x} ${crop.y}H${right}V${bottom}H${crop.x}Z`}
+      />
+      <g stroke="rgba(255, 255, 255, 0.55)" strokeWidth={1}>
+        {[1, 2].map((third) => (
+          <React.Fragment key={third}>
+            <line x1={crop.x + crop.width * third / 3} y1={crop.y} x2={crop.x + crop.width * third / 3} y2={bottom} vectorEffect="non-scaling-stroke" />
+            <line x1={crop.x} y1={crop.y + crop.height * third / 3} x2={right} y2={crop.y + crop.height * third / 3} vectorEffect="non-scaling-stroke" />
+          </React.Fragment>
+        ))}
       </g>
-      <rect x={crop.x} y={crop.y} width={crop.width} height={crop.height} fill="none" stroke="#0f172a" strokeWidth={lineWidth * 2} />
-      <rect x={crop.x} y={crop.y} width={crop.width} height={crop.height} fill="none" stroke="#ffffff" strokeWidth={lineWidth} strokeDasharray={`${lineWidth * 4} ${lineWidth * 3}`} />
-      <g fill="#ffffff" stroke="#0f172a" strokeWidth={lineWidth}>
+      <rect x={crop.x} y={crop.y} width={crop.width} height={crop.height} fill="none" stroke="#111111" strokeWidth={lineWidth * 2} />
+      <rect x={crop.x} y={crop.y} width={crop.width} height={crop.height} fill="none" stroke="#ffffff" strokeWidth={lineWidth} />
+      <g fill="#ffffff" stroke="#111111" strokeWidth={lineWidth}>
         {handles.map(([x, y], index) => (
           <rect key={index} x={x - handleSize / 2} y={y - handleSize / 2} width={handleSize} height={handleSize} />
         ))}
@@ -283,9 +313,8 @@ const drawLayerBounds = (ctx, layer, draft, doc) => {
   const { nw, ne, se, sw } = geometry.corners;
 
   ctx.save();
-  ctx.setLineDash([lineWidth * 4, lineWidth * 3]);
   ctx.lineWidth = lineWidth;
-  ctx.strokeStyle = '#2563eb';
+  ctx.strokeStyle = SELECTION_COLOR;
   ctx.beginPath();
   ctx.moveTo(nw.x, nw.y);
   ctx.lineTo(ne.x, ne.y);
@@ -293,10 +322,9 @@ const drawLayerBounds = (ctx, layer, draft, doc) => {
   ctx.lineTo(sw.x, sw.y);
   ctx.closePath();
   ctx.stroke();
-  ctx.setLineDash([]);
 
   ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#1d4ed8';
+  ctx.strokeStyle = SELECTION_COLOR;
   TRANSFORM_HANDLES.forEach((handle) => {
     const point = geometry.handles[handle];
     ctx.fillRect(point.x - handleSize / 2, point.y - handleSize / 2, handleSize, handleSize);
@@ -315,9 +343,8 @@ const drawLayerGroupBounds = (ctx, layers, draft, doc) => {
   const dy = draft?.dy ?? 0;
 
   ctx.save();
-  ctx.setLineDash([lineWidth * 4, lineWidth * 3]);
   ctx.lineWidth = lineWidth;
-  ctx.strokeStyle = '#2563eb';
+  ctx.strokeStyle = SELECTION_COLOR;
   ctx.strokeRect(bounds.x + dx, bounds.y + dy, bounds.width, bounds.height);
   ctx.restore();
 };
@@ -522,28 +549,12 @@ const reorderLayer = (doc, draggedLayerId, targetLayerId, placement) => {
 const isEditableShortcutTarget = (target) => {
   if (!target) return false;
   if (target.isContentEditable) return true;
+  // Menu typeahead uses letters that are also tool shortcuts.
+  if (target.closest?.('[role="menu"]')) return true;
 
   const tagName = target.tagName?.toLowerCase();
   return tagName === 'input' || tagName === 'textarea' || tagName === 'select';
 };
-
-const ToolButton = ({
-  icon: Icon, label, isActive, onClick, isDisabled = false, isTooltipOpen = false, shortcutKeys = [],
-}) => (
-  <Tooltip label={shortcutKeys.length ? `${label} (${shortcutKeys.join(' / ')})` : label}
-    placement="right" hasArrow isOpen={isTooltipOpen || undefined}>
-    <IconButton
-      aria-label={label}
-      aria-keyshortcuts={shortcutKeys.join(' ') || undefined}
-      icon={<Icon size={18} />}
-      onClick={onClick}
-      isDisabled={isDisabled}
-      variant={isActive ? 'solid' : 'ghost'}
-      colorScheme={isActive ? 'blue' : 'gray'}
-      size="sm"
-    />
-  </Tooltip>
-);
 
 const LayerThumbnail = ({ layer, client, suspended }) => {
   const canvasRef = useRef(null);
@@ -586,11 +597,47 @@ const LayerThumbnail = ({ layer, client, suspended }) => {
     drain();
     return () => { queue.generation += 1; queue.latest = null; canvas.width = 64; };
   }, [layer, client, suspended]);
-  return <canvas ref={canvasRef} width={64} height={44} style={{ width: '64px', height: '44px', border: '1px solid #cbd5e1', background: '#f8fafc' }} />;
+  return (
+    <Box flexShrink={0} w="48px" h="33px" border="1px solid" borderColor="panel.border" borderRadius="sm" overflow="hidden" {...checkerboard(8)}>
+      <canvas ref={canvasRef} width={64} height={44} style={{ display: 'block', width: '100%', height: '100%' }} />
+    </Box>
+  );
+};
+
+const LayerSummary = ({ layer }) => {
+  const bounds = getLayerDocumentBounds(layer);
+  const Icon = isTextLayer(layer) ? Type : ImageIcon;
+  return (
+    <VStack align="stretch" spacing={3}>
+      <HStack spacing={2.5} minW={0}>
+        <Flex flexShrink={0} align="center" justify="center" w="28px" h="28px" borderRadius="md" bg="surface.hover" color="text.muted">
+          <Icon size={15} />
+        </Flex>
+        <Box minW={0}>
+          <Text fontSize="sm" fontWeight="semibold" noOfLines={1}>{layer.name}</Text>
+          <Text fontSize="xs" color="text.muted">
+            {isTextLayer(layer) ? 'Text layer' : 'Pixel layer'}{layer.visible ? '' : ' · Hidden'} · {layer.opacity}% opacity
+          </Text>
+        </Box>
+      </HStack>
+      {bounds && (
+        <Grid templateColumns="repeat(2, minmax(0, 1fr))" columnGap={4} rowGap={1.5} fontSize="xs">
+          {[['W', bounds.width], ['H', bounds.height], ['X', bounds.x], ['Y', bounds.y]].map(([label, value]) => (
+            <HStack key={label} justify="space-between">
+              <Text color="text.subtle">{label}</Text>
+              <Text sx={{ fontVariantNumeric: 'tabular-nums' }}>{Math.round(value)} px</Text>
+            </HStack>
+          ))}
+        </Grid>
+      )}
+    </VStack>
+  );
 };
 
 function UnifiedPhotoEditor() {
   const toast = useToast();
+  const { colorMode, toggleColorMode } = useColorMode();
+  const toolTooltipPlacement = useBreakpointValue({ base: 'bottom', lg: 'right' }, { ssr: false });
   const fileInputRef = useRef(null);
   const viewportRef = useRef(null);
   const displayCanvasRef = useRef(null);
@@ -722,7 +769,6 @@ function UnifiedPhotoEditor() {
   const [activeTool, setActiveTool] = useState(TOOLS.MOVE);
   const shortcutToolRef = useRef(null);
   const [flashedTool, setFlashedTool] = useState(null);
-  const isVerticalToolbar = useBreakpointValue({ base: false, lg: true });
   const [brushColor, setBrushColor] = useState(DEFAULT_BRUSH_COLOR);
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH_SIZE);
   const [crop, setCrop] = useState(null);
@@ -738,6 +784,7 @@ function UnifiedPhotoEditor() {
   const [layerDropTarget, setLayerDropTarget] = useState(null);
   const [selectedLayerIds, setSelectedLayerIds] = useState([]);
   const [ocrDragSelection, setOcrDragSelection] = useState(null);
+  const [openPanels, setOpenPanels] = useState({ properties: true, layers: true, ocr: true, export: true });
 
   const activeLayer = useMemo(() => getActiveLayer(doc), [doc]);
   const selectedLayerIdSet = useMemo(() => new Set(selectedLayerIds), [selectedLayerIds]);
@@ -964,8 +1011,16 @@ function UnifiedPhotoEditor() {
       return { blob, revision: getDocumentVisualSignature(sourceDoc) };
     }, { rethrow: true }),
   }), [documentVisualSignature, runPixelOperation]);
-  const { isExportBusy, resetExportState, handleCopyToPNG, ExportControls } = useImageExportControls(exportProvider, toast, 'edited', { automaticSizeUpdates: false });
-  // The header copy button reports beside itself instead of in the page toast.
+  const {
+    isExportBusy,
+    resetExportState,
+    handleCopyToPNG,
+    handleDownloadPNG,
+    handleDownloadJPEG,
+    ExportControls,
+  } = useImageExportControls(exportProvider, toast, 'edited', { automaticSizeUpdates: false });
+  // Copies started from the top of the window report beside the top-bar button
+  // instead of in the page toast.
   const [copyFeedback, setCopyFeedback] = useState(null);
   const copyFeedbackTimerRef = useRef();
   useEffect(() => () => clearTimeout(copyFeedbackTimerRef.current), []);
@@ -2267,11 +2322,267 @@ function UnifiedPhotoEditor() {
     : drawingState.preparing ? 'Preparing drawing…'
       : drawingState.pending && !drawingState.drawing ? 'Saving strokes…' : null;
 
+  const docReady = hasDocument(doc);
+  const activeLayerIsText = isTextLayer(activeLayer);
+  const activeToolItem = TOOLBAR_TOOLS.find((item) => item.tool === activeTool) || TOOLBAR_TOOLS[0];
+  const ActiveToolIcon = activeToolItem.icon;
+  const layerCountLabel = `${doc.layers.length} layer${doc.layers.length === 1 ? '' : 's'}`;
+  const moveScale = Math.round((getDraftScaleX(transformDraft) + getDraftScaleY(transformDraft)) / 2);
+  const canExport = docReady && !isBusy && !isExportBusy;
+  const openFilePicker = () => fileInputRef.current?.click();
+  const copyFromTop = () => handleCopyToPNG(showCopyFeedback);
+  const togglePanel = (panelId) => setOpenPanels((current) => ({ ...current, [panelId]: !current[panelId] }));
+  const recognizeText = () => {
+    setOpenPanels((current) => ({ ...current, ocr: true }));
+    handleRunOcr();
+  };
+
+  const menus = [
+    {
+      label: 'File',
+      items: [
+        { label: 'Import Image…', onClick: openFilePicker },
+        { divider: true },
+        { label: 'Download PNG', onClick: handleDownloadPNG, isDisabled: !canExport },
+        { label: 'Download JPEG', onClick: handleDownloadJPEG, isDisabled: !canExport },
+        { divider: true },
+        { label: 'Reset Editor', onClick: resetEditor, isDisabled: !docReady && !isBusy, isReset: true },
+      ],
+    },
+    {
+      label: 'Edit',
+      items: [
+        { label: 'Undo', command: '⌘Z', onClick: undoDocument, isDisabled: !canUndo },
+        { label: 'Redo', command: '⇧⌘Z', onClick: redoDocument, isDisabled: !canRedo },
+        { divider: true },
+        { label: 'Copy as PNG', onClick: copyFromTop, isDisabled: !canExport },
+      ],
+    },
+    {
+      label: 'Image',
+      items: [
+        { label: 'Crop', command: 'C', onClick: () => chooseTool(TOOLS.CROP), isDisabled: !docReady },
+        { label: 'Resize Image', command: 'R', onClick: () => chooseTool(TOOLS.RESIZE), isDisabled: !docReady },
+        { divider: true },
+        { label: 'Recognize Text', onClick: recognizeText, isDisabled: !docReady || isOcrRunning },
+      ],
+    },
+    {
+      label: 'Layer',
+      items: [
+        { label: 'New Blank Layer', onClick: addBlankLayer, isDisabled: !docReady },
+        { label: 'New Image Layer…', onClick: openFilePicker },
+        { label: 'New Text Layer', onClick: () => startText(), isDisabled: !docReady },
+        { divider: true },
+        { label: 'Duplicate Layer', onClick: duplicateActiveLayer, isDisabled: !activeLayer },
+        { label: 'Delete Layer', onClick: deleteActiveLayer, isDisabled: !activeLayer },
+        { divider: true },
+        { label: 'Bring Forward', onClick: () => moveActiveLayer('up'), isDisabled: activeLayerIndex === -1 || activeLayerIndex >= doc.layers.length - 1 },
+        { label: 'Send Backward', onClick: () => moveActiveLayer('down'), isDisabled: activeLayerIndex <= 0 },
+        { divider: true },
+        { label: 'Convert Text to Image', onClick: convertText, isDisabled: !activeLayerIsText },
+      ],
+    },
+    {
+      label: 'View',
+      items: [
+        { label: 'Zoom In', onClick: zoomIn, isDisabled: !docReady || viewZoom >= VIEW_ZOOM_MAX },
+        { label: 'Zoom Out', onClick: zoomOut, isDisabled: !docReady || viewZoom <= VIEW_ZOOM_MIN },
+        { label: 'Reset Zoom (100%)', onClick: () => runAfterDrawing(resetView), isDisabled: !docReady },
+        { divider: true },
+        { label: colorMode === 'dark' ? 'Light Interface' : 'Dark Interface', onClick: toggleColorMode },
+      ],
+    },
+    {
+      label: 'Window',
+      items: PANEL_ITEMS.map((panel) => ({ label: panel.label, isChecked: openPanels[panel.id], onClick: () => togglePanel(panel.id) })),
+    },
+  ];
+
+  let toolOptions = null;
+  let toolActions = null;
+  let toolHint = null;
+  if (!docReady) {
+    toolOptions = <OptionsLabel>Paste, drop, or import an image to start.</OptionsLabel>;
+  } else if (activeTool === TOOLS.BRUSH || activeTool === TOOLS.ERASER) {
+    toolOptions = (
+      <>
+        {activeTool === TOOLS.BRUSH && (
+          <>
+            <HStack spacing={2} flexShrink={0}>
+              <OptionsLabel>Color</OptionsLabel>
+              <ColorSwatchInput aria-label="Brush color" value={brushColor} onChange={(event) => setBrushColor(event.target.value)} />
+            </HStack>
+            <OptionsDivider />
+          </>
+        )}
+        <HStack spacing={3} flexShrink={0}>
+          <OptionsLabel>Size</OptionsLabel>
+          <Slider aria-label="Brush size" value={brushSize} min={1} max={MAX_BRUSH_SIZE} onChange={setBrushSize} w="160px">
+            <SliderTrack><SliderFilledTrack /></SliderTrack>
+            <SliderThumb />
+          </Slider>
+          <Text fontSize="xs" color="text.muted" w="36px">{brushSize}px</Text>
+        </HStack>
+      </>
+    );
+  } else if (activeTool === TOOLS.MOVE && hasMultiLayerSelection) {
+    toolOptions = <OptionsLabel>{selectedMoveLayers.length} layers selected. Drag inside the group box to move them together. Press Esc to deselect.</OptionsLabel>;
+  } else if (activeTool === TOOLS.MOVE && !activeLayer) {
+    toolOptions = <OptionsLabel>Click a layer to select it.</OptionsLabel>;
+  } else if (activeTool === TOOLS.MOVE) {
+    toolOptions = (
+      <>
+        <HStack spacing={3} flexShrink={0}>
+          <OptionsLabel>Scale</OptionsLabel>
+          <Slider
+            aria-label="Uniform scale"
+            value={moveScale}
+            min={10}
+            max={300}
+            onChange={(scale) => setTransformDraft((current) => ({
+              ...current,
+              scaleX: scale,
+              scaleY: scale,
+            }))}
+            w="140px"
+          >
+            <SliderTrack><SliderFilledTrack /></SliderTrack>
+            <SliderThumb />
+          </Slider>
+          <Text fontSize="xs" color="text.muted" w="36px">{moveScale}%</Text>
+        </HStack>
+        <OptionsDivider />
+        <HStack spacing={2} flexShrink={0}>
+          <OptionsLabel>Rotation</OptionsLabel>
+          <Text fontSize="xs">{Math.round(getDraftRotation(transformDraft))}°</Text>
+        </HStack>
+      </>
+    );
+    toolActions = (
+      <>
+        <Button leftIcon={<X size={14} />} size="xs" variant="ghost" aria-label="Reset transform" onClick={resetTransformDraft} isDisabled={!hasTransform(transformDraft)}>
+          Reset
+        </Button>
+        <Button leftIcon={<Check size={14} />} size="xs" variant="accent" onClick={() => applyActiveTransform(transformDraft)} isDisabled={!hasTransform(transformDraft)}>
+          Apply
+        </Button>
+      </>
+    );
+    toolHint = 'Drag inside the box to move, drag handles to resize, and drag just outside the box to rotate. Press Esc to deselect.';
+  } else if (activeTool === TOOLS.CROP) {
+    toolOptions = (
+      <HStack spacing={2} flexShrink={0}>
+        <OptionsLabel>Selection</OptionsLabel>
+        <Text fontSize="xs">{crop ? `${crop.width} × ${crop.height} px` : 'None'}</Text>
+      </HStack>
+    );
+    toolActions = (
+      <>
+        <Button leftIcon={<RotateCcw size={14} />} size="xs" variant="ghost" aria-label="Reset crop" onClick={() => setCrop(createDefaultCrop(docRef.current))}>
+          Reset
+        </Button>
+        <Button leftIcon={<Check size={14} />} size="xs" variant="accent" onClick={applyCrop}>
+          Apply Crop
+        </Button>
+      </>
+    );
+    toolHint = 'Drag the crop box or its handles, then apply it to the whole document.';
+  } else if (activeTool === TOOLS.RESIZE) {
+    toolOptions = (
+      <>
+        <HStack spacing={2} flexShrink={0}>
+          <OptionsLabel>W</OptionsLabel>
+          <Input
+            aria-label="Resize width"
+            type="number"
+            min={MIN_DIMENSION}
+            max={MAX_DIMENSION}
+            value={resizeDraft.width}
+            onChange={(event) => updateResizeWidth(event.target.value)}
+            size="xs"
+            w="76px"
+          />
+        </HStack>
+        <Tooltip label={aspectLocked ? 'Aspect ratio locked' : 'Aspect ratio unlocked'} hasArrow>
+          <IconButton
+            aria-label="Lock aspect ratio"
+            aria-pressed={aspectLocked}
+            icon={aspectLocked ? <Link2 size={14} /> : <Unlink2 size={14} />}
+            onClick={() => setAspectLocked((current) => !current)}
+            size="xs"
+            variant="ghost"
+            color={aspectLocked ? 'accent.default' : 'text.muted'}
+            bg={aspectLocked ? 'surface.selected' : 'transparent'}
+            _hover={{ bg: 'surface.hover' }}
+          />
+        </Tooltip>
+        <HStack spacing={2} flexShrink={0}>
+          <OptionsLabel>H</OptionsLabel>
+          <Input
+            aria-label="Resize height"
+            type="number"
+            min={MIN_DIMENSION}
+            max={MAX_DIMENSION}
+            value={resizeDraft.height}
+            onChange={(event) => updateResizeHeight(event.target.value)}
+            size="xs"
+            w="76px"
+          />
+        </HStack>
+        <OptionsDivider />
+        <HStack spacing={3} flexShrink={0}>
+          <OptionsLabel>Scale</OptionsLabel>
+          <Slider aria-label="Resize scale" value={resizeDraft.scale} min={1} max={200} onChange={updateResizeScale} w="120px">
+            <SliderTrack><SliderFilledTrack /></SliderTrack>
+            <SliderThumb />
+          </Slider>
+          <Text fontSize="xs" color="text.muted" w="36px">{resizeDraft.scale}%</Text>
+        </HStack>
+      </>
+    );
+    toolActions = (
+      <Button leftIcon={<Check size={14} />} size="xs" variant="accent" onClick={applyResize}>
+        Apply Resize
+      </Button>
+    );
+    toolHint = 'Preview updates as you change dimensions. Apply Resize to save the change.';
+  } else if (activeTool === TOOLS.PAN) {
+    toolOptions = (
+      <HStack spacing={1} flexShrink={0}>
+        <ChromeIconButton icon={ZoomOut} label="Zoom out" tooltipPlacement="bottom" onClick={zoomOut} isDisabled={viewZoom <= VIEW_ZOOM_MIN} />
+        <Text fontSize="xs" w="44px" textAlign="center">{viewZoom}%</Text>
+        <ChromeIconButton icon={ZoomIn} label="Zoom in" tooltipPlacement="bottom" onClick={zoomIn} isDisabled={viewZoom >= VIEW_ZOOM_MAX} />
+        <Button size="xs" variant="subtle" onClick={() => runAfterDrawing(resetView)}>100%</Button>
+      </HStack>
+    );
+    toolHint = 'Drag to pan the view. Hold Space with any tool to pan temporarily.';
+  } else if (activeTool === TOOLS.TEXT) {
+    toolOptions = <OptionsLabel>Click the image to place text, or type in the Properties panel. Enter adds a line, ⌘/Ctrl+Enter or clicking outside the text finishes, and Escape cancels.</OptionsLabel>;
+  }
+
+  const canvasPill = {
+    position: 'absolute',
+    px: 2.5,
+    py: 1,
+    borderRadius: 'full',
+    bg: 'rgba(20, 20, 20, 0.82)',
+    color: 'white',
+    fontSize: 'xs',
+    fontWeight: 'medium',
+    boxShadow: 'md',
+    pointerEvents: 'none',
+  };
+
   return (
     <Box
+      display="flex"
+      flexDirection="column"
+      h={{ base: 'auto', lg: '100vh' }}
       minH="100vh"
-      bg="gray.100"
-      color="gray.900"
+      overflow={{ base: 'visible', lg: 'hidden' }}
+      bg="app.bg"
+      color="text.primary"
       onDrop={handleDrop}
       onDragOver={(event) => event.preventDefault()}
       aria-busy={isBusy || drawingState.pending || drawingState.preparing}
@@ -2291,245 +2602,248 @@ function UnifiedPhotoEditor() {
         if (busyRef.current && !event.target.closest('[data-editor-reset]')) { event.preventDefault(); event.stopPropagation(); }
       }}
     >
-      <VStack spacing={4} align="stretch" w="100%" p={{ base: 3, md: 5 }}>
-        <Flex gap={3} align="center" wrap="wrap">
-          <Box>
-            <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="bold">
-              Clipboard Photo Editor
-            </Text>
-            <HStack spacing={2} color="gray.600" fontSize="sm">
-              <Badge colorScheme={hasDocument(doc) ? 'blue' : 'gray'}>
-                {hasDocument(doc) ? `${doc.width} x ${doc.height}px` : 'No document'}
-              </Badge>
-              <Text>{doc.layers.length} layer{doc.layers.length === 1 ? '' : 's'}</Text>
-              {isBusy && <Text color="blue.600" role="status">Processing image…</Text>}
-              {!isBusy && drawingStatus && <Text color="blue.600" role="status">{drawingStatus}</Text>}
-            </HStack>
-          </Box>
-
-          <Flex flex="1" />
-
-          <Flex align="center" gap={2} wrap="wrap">
-            <Tooltip
-              isOpen={Boolean(copyFeedback)}
-              label={copyFeedback && (
-                <HStack spacing={1}>
-                  {copyFeedback.status === 'success' && <Check size={14} />}
-                  <Text>{copyFeedback.label}</Text>
-                </HStack>
-              )}
-              placement="bottom"
-              hasArrow
-              bg={copyFeedback?.status === 'error' ? 'red.500' : 'green.500'}
-              color="white"
-            >
-              <Button
-                leftIcon={<Copy size={17} />}
-                colorScheme="blue"
-                onClick={() => handleCopyToPNG(showCopyFeedback)}
-                isDisabled={!hasDocument(doc) || isBusy || isExportBusy}
-                size="sm"
-              >
-                Copy as PNG
-              </Button>
-            </Tooltip>
-            <Button
-              leftIcon={<Upload size={17} />}
-              colorScheme="blue"
-              onClick={() => fileInputRef.current?.click()}
-              size="sm"
-            >
-              Import
-            </Button>
-            <HStack
-              spacing={1}
-              border="1px solid"
-              borderColor="gray.200"
-              borderRadius="md"
-              bg="white"
-              p={1}
-            >
-              <Tooltip label="Zoom out" hasArrow>
-                <IconButton
-                  aria-label="Zoom out"
-                  icon={<ZoomOut size={17} />}
-                  onClick={zoomOut}
-                  isDisabled={!hasDocument(doc) || viewZoom <= VIEW_ZOOM_MIN}
-                  size="sm"
-                  variant="ghost"
-                />
-              </Tooltip>
-              <Text fontSize="sm" color="gray.700" minW="48px" textAlign="center">
-                {viewZoom}%
-              </Text>
-              <Tooltip label="Reset zoom to 100%" hasArrow>
-                <Button
-                  aria-label="Reset zoom to 100%"
-                  onClick={() => runAfterDrawing(resetView)}
-                  isDisabled={!hasDocument(doc)}
-                  size="sm"
-                  variant="ghost"
-                  px={2}
-                >
-                  100%
-                </Button>
-              </Tooltip>
-              <Tooltip label="Zoom in" hasArrow>
-                <IconButton
-                  aria-label="Zoom in"
-                  icon={<ZoomIn size={17} />}
-                  onClick={zoomIn}
-                  isDisabled={!hasDocument(doc) || viewZoom >= VIEW_ZOOM_MAX}
-                  size="sm"
-                  variant="ghost"
-                />
-              </Tooltip>
-            </HStack>
-            <Tooltip label="Undo" hasArrow>
-              <IconButton
-                aria-label="Undo"
-                icon={<Undo2 size={18} />}
-                onClick={undoDocument}
-                isDisabled={!canUndo}
-                size="sm"
-              />
-            </Tooltip>
-            <Tooltip label="Redo" hasArrow>
-              <IconButton
-                aria-label="Redo"
-                icon={<Redo2 size={18} />}
-                onClick={redoDocument}
-                isDisabled={!canRedo}
-                size="sm"
-              />
-            </Tooltip>
-            <Tooltip label="Reset" hasArrow>
-              <IconButton
-                aria-label="Reset"
-                icon={<RotateCcw size={18} />}
-                data-editor-reset="true"
-                onClick={resetEditor}
-                isDisabled={!hasDocument(doc) && !isBusy}
-                colorScheme="red"
-                variant="outline"
-                size="sm"
-              />
-            </Tooltip>
+      <Flex
+        as="header"
+        align="center"
+        gap={2}
+        minH="44px"
+        px={2}
+        py={{ base: 1, lg: 0 }}
+        wrap="wrap"
+        flexShrink={0}
+        bg="app.bg"
+        borderBottom="1px solid"
+        borderColor="panel.border"
+      >
+        <HStack spacing={2} px={1} flexShrink={0}>
+          <Flex
+            aria-hidden="true"
+            align="center"
+            justify="center"
+            w="24px"
+            h="24px"
+            borderRadius="md"
+            bgGradient="linear(to-br, #378ef0, #7c5cff)"
+            color="white"
+          >
+            <Aperture size={15} />
           </Flex>
+          <Text fontSize="sm" fontWeight="semibold" whiteSpace="nowrap" display={{ base: 'none', md: 'block' }}>
+            Clipboard Photo Editor
+          </Text>
+        </HStack>
+        <MenuBar menus={menus} />
+        <Flex flex="1" />
+        <HStack spacing={1} flexShrink={0}>
+          <ChromeIconButton icon={Undo2} label="Undo" tooltipPlacement="bottom" iconSize={17} w="32px" h="32px" onClick={undoDocument} isDisabled={!canUndo} />
+          <ChromeIconButton icon={Redo2} label="Redo" tooltipPlacement="bottom" iconSize={17} w="32px" h="32px" onClick={redoDocument} isDisabled={!canRedo} />
+          <ChromeIconButton
+            icon={RotateCcw}
+            label="Reset"
+            tooltip="Reset editor"
+            tooltipPlacement="bottom"
+            iconSize={17}
+            w="32px"
+            h="32px"
+            data-editor-reset="true"
+            onClick={resetEditor}
+            isDisabled={!docReady && !isBusy}
+            _hover={{ bg: 'surface.hover', color: 'text.danger' }}
+          />
+          <Box w="1px" h="20px" bg="panel.border" mx={1} />
+          <ChromeIconButton
+            icon={colorMode === 'dark' ? Sun : Moon}
+            label={colorMode === 'dark' ? 'Switch to light interface' : 'Switch to dark interface'}
+            tooltipPlacement="bottom"
+            iconSize={17}
+            w="32px"
+            h="32px"
+            onClick={toggleColorMode}
+          />
+          <Button leftIcon={<Upload size={15} />} variant="subtle" onClick={openFilePicker}>
+            Import
+          </Button>
+          <Tooltip
+            isOpen={Boolean(copyFeedback)}
+            label={copyFeedback && (
+              <HStack spacing={1}>
+                {copyFeedback.status === 'success' && <Check size={14} />}
+                <Text>{copyFeedback.label}</Text>
+              </HStack>
+            )}
+            placement="bottom"
+            hasArrow
+            bg={copyFeedback?.status === 'error' ? 'red.500' : 'green.500'}
+            color="white"
+          >
+            <Button leftIcon={<Copy size={15} />} variant="accent" onClick={copyFromTop} isDisabled={!canExport}>
+              Copy as PNG
+            </Button>
+          </Tooltip>
+        </HStack>
+      </Flex>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileInputChange}
+        style={{ display: 'none' }}
+      />
+
+      <Flex
+        aria-label="Tool options"
+        align="center"
+        gap={3}
+        minH="40px"
+        px={3}
+        flexShrink={0}
+        bg="chrome.bar"
+        borderBottom="1px solid"
+        borderColor="panel.border"
+        overflowX="auto"
+        whiteSpace="nowrap"
+      >
+        <HStack spacing={2} flexShrink={0} color={docReady ? 'text.primary' : 'text.subtle'}>
+          <ActiveToolIcon size={16} />
+          <Text fontSize="sm" fontWeight="semibold">{activeToolItem.label}</Text>
+        </HStack>
+        <OptionsDivider />
+        {toolOptions}
+        <Box flex="1" minW={2} />
+        {toolHint && (
+          <Text
+            fontSize="xs"
+            color="text.subtle"
+            display={{ base: 'none', xl: 'block' }}
+            flex="0 1 auto"
+            minW={0}
+            overflow="hidden"
+            textOverflow="ellipsis"
+            title={toolHint}
+          >
+            {toolHint}
+          </Text>
+        )}
+        {toolActions && <HStack spacing={2} flexShrink={0}>{toolActions}</HStack>}
+      </Flex>
+
+      <Grid
+        flex="1"
+        minH={0}
+        templateColumns={{ base: 'minmax(0, 1fr)', lg: '48px minmax(0, 1fr) 300px' }}
+        templateRows={{ base: 'auto', lg: 'minmax(0, 1fr)' }}
+      >
+        <Flex
+          as="nav"
+          aria-label="Tools"
+          direction={{ base: 'row', lg: 'column' }}
+          align="center"
+          gap={1}
+          p={1.5}
+          bg="chrome.bar"
+          borderRightWidth={{ base: 0, lg: '1px' }}
+          borderBottomWidth={{ base: '1px', lg: 0 }}
+          borderColor="panel.border"
+          overflowX={{ base: 'auto', lg: 'hidden' }}
+          overflowY={{ base: 'hidden', lg: 'auto' }}
+        >
+          {TOOLBAR_TOOLS.map(({ tool, icon, label }) => (
+            <ToolButton
+              key={tool}
+              icon={icon}
+              label={label}
+              shortcutKeys={TOOL_SHORTCUT_KEYS[tool]}
+              isActive={activeTool === tool}
+              onClick={() => { shortcutToolRef.current = null; chooseTool(tool); }}
+              isDisabled={!docReady}
+              isTooltipOpen={flashedTool === tool}
+              placement={toolTooltipPlacement}
+            />
+          ))}
+          <Box flex="1" />
+          <Tooltip label="Foreground color" placement={toolTooltipPlacement} hasArrow>
+            <Box flexShrink={0} p={1}>
+              <ColorSwatchInput aria-label="Foreground color" size="28px" value={brushColor} onChange={(event) => setBrushColor(event.target.value)} />
+            </Box>
+          </Tooltip>
         </Flex>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          onChange={handleFileInputChange}
-          style={{ display: 'none' }}
-        />
-
-        <Grid
-          templateColumns={{ base: '1fr', lg: '64px minmax(0, 1fr) 340px' }}
-          gap={4}
-          alignItems="stretch"
-        >
-          <HStack
-            display={{ base: 'flex', lg: 'none' }}
-            overflowX="auto"
-            bg="white"
-            border="1px solid"
-            borderColor="gray.200"
-            borderRadius="md"
-            p={2}
-          >
-            {TOOLBAR_TOOLS.map(({ tool, icon, label }) => (
-              <ToolButton key={tool} icon={icon} label={label} isActive={activeTool === tool}
-                shortcutKeys={TOOL_SHORTCUT_KEYS[tool]}
-                onClick={() => { shortcutToolRef.current = null; chooseTool(tool); }}
-                isDisabled={!hasDocument(doc)} isTooltipOpen={!isVerticalToolbar && flashedTool === tool} />
-            ))}
-          </HStack>
-
-          <VStack
-            display={{ base: 'none', lg: 'flex' }}
-            align="center"
-            spacing={2}
-            bg="white"
-            border="1px solid"
-            borderColor="gray.200"
-            borderRadius="md"
-            p={2}
-          >
-            {TOOLBAR_TOOLS.map(({ tool, icon, label }) => (
-              <ToolButton key={tool} icon={icon} label={label} isActive={activeTool === tool}
-                shortcutKeys={TOOL_SHORTCUT_KEYS[tool]}
-                onClick={() => { shortcutToolRef.current = null; chooseTool(tool); }}
-                isDisabled={!hasDocument(doc)} isTooltipOpen={isVerticalToolbar && flashedTool === tool} />
-            ))}
-
-            <Divider />
-
-            <ToolButton icon={ImagePlus} label="Add Image Layer" onClick={() => fileInputRef.current?.click()} isDisabled={false} />
-            <ToolButton icon={Plus} label="Add Blank Layer" onClick={addBlankLayer} isDisabled={!hasDocument(doc)} />
-          </VStack>
+        <Flex direction="column" minW={0} minH={0} bg="canvas.bg">
+          <Flex h="32px" align="flex-end" px={2} flexShrink={0} bg="chrome.bar" borderBottom="1px solid" borderColor="panel.border">
+            {docReady && (
+              <HStack
+                spacing={2}
+                h="27px"
+                px={3}
+                mb="-1px"
+                bg="canvas.bg"
+                border="1px solid"
+                borderColor="panel.border"
+                borderBottomColor="canvas.bg"
+                borderTopRadius="md"
+                fontSize="xs"
+              >
+                <Box w="6px" h="6px" borderRadius="full" bg="accent.default" />
+                <Text whiteSpace="nowrap">Untitled @ {viewZoom}%</Text>
+              </HStack>
+            )}
+          </Flex>
 
           <Flex
             ref={viewportRef}
             position="relative"
-            h={{ base: '58vh', lg: 'calc(100vh - 150px)' }}
-            minH={{ base: '58vh', lg: 'calc(100vh - 150px)' }}
-            bg="gray.900"
-            border="1px solid"
-            borderColor="gray.300"
-            borderRadius="md"
+            flex={{ base: 'none', lg: 1 }}
+            h={{ base: '58vh', lg: 'auto' }}
+            minH={{ base: '58vh', lg: 0 }}
+            bg="canvas.bg"
             align="center"
             justify="center"
             overflow="hidden"
             p={{ base: 3, md: 5 }}
           >
-            {isBusy && <Badge position="absolute" top={3} right={3} zIndex={2} colorScheme="blue" pointerEvents="none">Processing image…</Badge>}
-            {drawingState.paused && <Badge position="absolute" top={3} right={3} zIndex={3} colorScheme="orange" pointerEvents="none">Saving strokes—drawing paused. Release the pointer to resume.</Badge>}
+            {isBusy && <Box {...canvasPill} top={3} right={3} zIndex={2}>Processing image…</Box>}
+            {drawingState.paused && <Box {...canvasPill} top={3} right={3} zIndex={3} bg="rgba(176, 96, 8, 0.94)">Saving strokes—drawing paused. Release the pointer to resume.</Box>}
             {isResizePreview && (
-              <Badge
-                position="absolute"
-                top={3}
-                left={3}
-                zIndex={1}
-                colorScheme="blue"
-                pointerEvents="none"
-              >
-                Resize preview: {displayWidth} x {displayHeight}px
-              </Badge>
+              <Box {...canvasPill} top={3} left={3} zIndex={1}>
+                Resize preview: {displayWidth} × {displayHeight} px
+              </Box>
             )}
-            {!hasDocument(doc) ? (
+            {!docReady ? (
               <VStack
-                spacing={4}
+                spacing={5}
                 textAlign="center"
-                color="white"
-                border="2px dashed"
-                borderColor="whiteAlpha.400"
-                borderRadius="md"
-                p={{ base: 8, md: 12 }}
+                bg="panel.bg"
+                border="1px solid"
+                borderColor="panel.border"
+                borderRadius="xl"
+                boxShadow="0 16px 48px rgba(0, 0, 0, 0.28)"
+                p={{ base: 8, md: 10 }}
                 w="100%"
-                maxW="560px"
+                maxW="460px"
               >
-                <Upload size={36} />
+                <Flex w="56px" h="56px" borderRadius="xl" align="center" justify="center" bg="surface.selected" color="accent.default">
+                  <ImagePlus size={28} />
+                </Flex>
                 <Box>
                   <Text fontSize="lg" fontWeight="semibold">Paste, drop, or import an image</Text>
-                  <Text color="whiteAlpha.700" fontSize="sm">
+                  <Text color="text.muted" fontSize="sm" mt={1}>
                     The first image creates the document. Later imports become new layers.
                   </Text>
                 </Box>
-                <Button colorScheme="blue" onClick={() => fileInputRef.current?.click()}>
+                <Button variant="accent" size="md" leftIcon={<Upload size={16} />} onClick={openFilePicker}>
                   Import Image
                 </Button>
+                <Text fontSize="xs" color="text.subtle">Or press ⌘V / Ctrl+V to paste from your clipboard.</Text>
               </VStack>
             ) : (
               <Box position="absolute" inset={0} lineHeight={0}>
                 <Box
                   position="absolute" pointerEvents="none"
                   left={`${viewport.x}px`} top={`${viewport.y}px`} w={`${viewport.width}px`} h={`${viewport.height}px`}
-                  bg="#f8fafc"
-                  backgroundImage="linear-gradient(45deg, #e2e8f0 25%, transparent 25%), linear-gradient(-45deg, #e2e8f0 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e2e8f0 75%), linear-gradient(-45deg, transparent 75%, #e2e8f0 75%)"
-                  backgroundSize="18px 18px" backgroundPosition="0 0, 0 9px, 9px -9px, -9px 0px"
+                  {...checkerboard(16)}
+                  // No box-shadow here: any shadow under the canvas is repainted with
+                  // each live stroke and roughly triples drawing-time paint work.
                 />
                 <canvas
                   ref={displayCanvasRef}
@@ -2541,7 +2855,7 @@ function UnifiedPhotoEditor() {
                   onPointerUp={handlePointerUp}
                   onPointerCancel={handlePointerUp}
                   onDoubleClick={handleCanvasDoubleClick}
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', cursor: toolCursor, touchAction: 'none' }}
+                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', cursor: toolCursor, touchAction: 'none', outline: 'none' }}
                 />
                 {activeTool === TOOLS.CROP && <CropOverlay doc={doc} crop={crop} viewport={viewport} />}
 
@@ -2607,288 +2921,127 @@ function UnifiedPhotoEditor() {
             )}
           </Flex>
 
-          <VStack align="stretch" spacing={4} minW={0}>
-            <Box bg="white" border="1px solid" borderColor="gray.200" borderRadius="md" p={4}>
-              <HStack mb={3}>
-                <SlidersHorizontal size={18} />
-                <Text fontWeight="bold">Tool Options</Text>
-              </HStack>
+          <Flex
+            align="center"
+            gap={2}
+            minH="30px"
+            px={2}
+            flexShrink={0}
+            wrap="wrap"
+            bg="chrome.bar"
+            borderTop="1px solid"
+            borderColor="panel.border"
+            fontSize="xs"
+            color="text.muted"
+          >
+            <HStack spacing={0.5}>
+              <ChromeIconButton icon={ZoomOut} label="Zoom out" iconSize={14} w="24px" h="24px" minW="24px" onClick={zoomOut} isDisabled={!docReady || viewZoom <= VIEW_ZOOM_MIN} />
+              <Text w="40px" textAlign="center" color="text.primary">{viewZoom}%</Text>
+              <ChromeIconButton icon={ZoomIn} label="Zoom in" iconSize={14} w="24px" h="24px" minW="24px" onClick={zoomIn} isDisabled={!docReady || viewZoom >= VIEW_ZOOM_MAX} />
+              <Tooltip label="Reset zoom to 100%" hasArrow>
+                <Button
+                  aria-label="Reset zoom to 100%"
+                  onClick={() => runAfterDrawing(resetView)}
+                  isDisabled={!docReady}
+                  size="xs"
+                  variant="ghost"
+                  h="24px"
+                  px={2}
+                  fontWeight="normal"
+                  color="text.muted"
+                >
+                  100%
+                </Button>
+              </Tooltip>
+            </HStack>
+            <Box w="1px" h="14px" bg="panel.border" />
+            <Text data-document-size={docReady ? `${doc.width}x${doc.height}` : undefined} whiteSpace="nowrap">
+              {docReady ? `${doc.width} × ${doc.height} px` : 'No document'}
+            </Text>
+            <Box w="1px" h="14px" bg="panel.border" />
+            <Text whiteSpace="nowrap">{layerCountLabel}</Text>
+            {isBusy && <Text color="accent.default" role="status">Processing image…</Text>}
+            {!isBusy && drawingStatus && <Text color="accent.default" role="status">{drawingStatus}</Text>}
+            <Box flex="1" />
+            <Text color="text.subtle" whiteSpace="nowrap">by Alex Zidros</Text>
+          </Flex>
+        </Flex>
 
-              {!hasDocument(doc) && (
-                <Text color="gray.600" fontSize="sm">Import an image to enable the editor tools.</Text>
-              )}
+        <Box
+          as="aside"
+          aria-label="Panels"
+          minW={0}
+          minH={0}
+          bg="panel.bg"
+          borderLeftWidth={{ base: 0, lg: '1px' }}
+          borderTopWidth={{ base: '1px', lg: 0 }}
+          borderColor="panel.border"
+          overflowY={{ base: 'visible', lg: 'auto' }}
+        >
+          <Panel title="Properties" isOpen={openPanels.properties} onToggle={() => togglePanel('properties')}>
+            {!docReady && (
+              <Text color="text.muted" fontSize="sm">Import an image to enable the editor tools.</Text>
+            )}
+            {docReady && activeTool === TOOLS.TEXT && (
+              <TextControls editing={textEditing} onDone={finishText} onCancel={cancelText}
+                canEdit={activeLayerIsText} onEdit={() => startText(activeLayer.id)}
+                onNew={() => startText()} onConvert={convertText} onKeyDown={handleTextKeyDown} />
+            )}
+            {docReady && activeTool !== TOOLS.TEXT && (hasMultiLayerSelection ? (
+              <Text color="text.muted" fontSize="sm">{selectedMoveLayers.length} layers selected</Text>
+            ) : !activeLayer ? (
+              <Text color="text.muted" fontSize="sm">No layer selected. Click a layer on the canvas or in the Layers panel.</Text>
+            ) : (
+              <VStack align="stretch" spacing={4}>
+                <LayerSummary layer={activeLayer} />
+                {activeLayerIsText && (
+                  <VStack align="stretch" spacing={2}>
+                    <Button variant="subtle" onClick={() => startText(activeLayer.id)}>Edit text</Button>
+                    <Button variant="subtle" onClick={convertText}>Convert to image layer</Button>
+                    <Text fontSize="xs" color="text.muted">Convert to brush or erase this text, or draw on a separate blank layer.</Text>
+                  </VStack>
+                )}
+              </VStack>
+            ))}
+          </Panel>
 
-              {hasDocument(doc) && activeTool === TOOLS.TEXT && (
-                <TextControls editing={textEditing} onDone={finishText} onCancel={cancelText}
-                  canEdit={isTextLayer(activeLayer)} onEdit={() => startText(activeLayer.id)}
-                  onNew={() => startText()} onConvert={convertText} onKeyDown={handleTextKeyDown} />
-              )}
-              {isTextLayer(activeLayer) && activeTool !== TOOLS.TEXT && (
-                <VStack align="stretch" spacing={2} mb={3}>
-                  <Button size="sm" onClick={() => startText(activeLayer.id)}>Edit text</Button>
-                  <Button size="sm" variant="outline" onClick={convertText}>Convert to image layer</Button>
-                  <Text fontSize="xs" color="gray.600">Convert to brush or erase this text, or draw on a separate blank layer.</Text>
-                </VStack>
-              )}
-
-              {hasDocument(doc) && (activeTool === TOOLS.BRUSH || activeTool === TOOLS.ERASER) && (
-                <VStack align="stretch" spacing={4}>
-                  <HStack justify="space-between">
-                    <Text fontSize="sm">Color</Text>
-                    <Input
-                      type="color"
-                      value={brushColor}
-                      onChange={(event) => setBrushColor(event.target.value)}
-                      isDisabled={activeTool === TOOLS.ERASER}
-                      w="86px"
-                      h="36px"
-                      p={1}
-                    />
-                  </HStack>
-                  <Box>
-                    <HStack justify="space-between" mb={2}>
-                      <Text fontSize="sm">Size</Text>
-                      <Text fontSize="sm" color="gray.600">{brushSize}px</Text>
-                    </HStack>
-                    <Slider value={brushSize} min={1} max={MAX_BRUSH_SIZE} onChange={setBrushSize}>
-                      <SliderTrack><SliderFilledTrack /></SliderTrack>
-                      <SliderThumb />
-                    </Slider>
-                  </Box>
-                </VStack>
-              )}
-
-              {hasDocument(doc) && activeTool === TOOLS.PAN && (
-                <VStack align="stretch" spacing={4}>
-                  <HStack justify="space-between">
-                    <Text fontSize="sm">View zoom</Text>
-                    <Text fontSize="sm" color="gray.600">{viewZoom}%</Text>
-                  </HStack>
-                  <HStack>
-                    <Tooltip label="Zoom out" hasArrow>
-                      <IconButton
-                        aria-label="Zoom out"
-                        icon={<ZoomOut size={16} />}
-                        onClick={zoomOut}
-                        isDisabled={viewZoom <= VIEW_ZOOM_MIN}
-                        size="sm"
-                        flex={1}
-                      />
-                    </Tooltip>
-                    <Button size="sm" onClick={() => runAfterDrawing(resetView)} flex={1}>
-                      100%
-                    </Button>
-                    <Tooltip label="Zoom in" hasArrow>
-                      <IconButton
-                        aria-label="Zoom in"
-                        icon={<ZoomIn size={16} />}
-                        onClick={zoomIn}
-                        isDisabled={viewZoom >= VIEW_ZOOM_MAX}
-                        size="sm"
-                        flex={1}
-                      />
-                    </Tooltip>
-                  </HStack>
-                </VStack>
-              )}
-
-              {hasDocument(doc) && activeTool === TOOLS.MOVE && (
-                <VStack align="stretch" spacing={4}>
-                  {hasMultiLayerSelection ? (
-                    <Text fontSize="sm" color="gray.600">
-                      {selectedMoveLayers.length} layers selected. Drag inside the group box to move them together. Press Esc to deselect.
-                    </Text>
-                  ) : !activeLayer ? (
-                    <Text fontSize="sm" color="gray.600">
-                      Click a layer to select it.
-                    </Text>
-                  ) : (
-                    <>
-                      <Text fontSize="sm" color="gray.600">
-                        Drag inside the box to move, drag handles to resize, and drag just outside the box to rotate. Press Esc to deselect.
-                      </Text>
-                      <Box>
-                        <HStack justify="space-between" mb={2}>
-                          <Text fontSize="sm">Uniform scale</Text>
-                          <Text fontSize="sm" color="gray.600">
-                            {Math.round((getDraftScaleX(transformDraft) + getDraftScaleY(transformDraft)) / 2)}%
-                          </Text>
-                        </HStack>
-                        <Slider
-                          value={Math.round((getDraftScaleX(transformDraft) + getDraftScaleY(transformDraft)) / 2)}
-                          min={10}
-                          max={300}
-                          onChange={(scale) => setTransformDraft((current) => ({
-                            ...current,
-                            scaleX: scale,
-                            scaleY: scale,
-                          }))}
-                        >
-                          <SliderTrack><SliderFilledTrack /></SliderTrack>
-                          <SliderThumb />
-                        </Slider>
-                      </Box>
-                      <HStack justify="space-between" fontSize="sm">
-                        <Text>Rotation</Text>
-                        <Text color="gray.600">{Math.round(getDraftRotation(transformDraft))} deg</Text>
-                      </HStack>
-                      <HStack>
-                        <Button
-                          leftIcon={<Check size={16} />}
-                          colorScheme="blue"
-                          size="sm"
-                          onClick={() => applyActiveTransform(transformDraft)}
-                          isDisabled={!hasTransform(transformDraft)}
-                          flex={1}
-                        >
-                          Apply
-                        </Button>
-                        <Button
-                          leftIcon={<X size={16} />}
-                          size="sm"
-                          onClick={resetTransformDraft}
-                          isDisabled={!hasTransform(transformDraft)}
-                          flex={1}
-                        >
-                          Reset
-                        </Button>
-                      </HStack>
-                    </>
-                  )}
-                </VStack>
-              )}
-
-              {hasDocument(doc) && activeTool === TOOLS.CROP && (
-                <VStack align="stretch" spacing={4}>
-                  <Text fontSize="sm" color="gray.600">
-                    Drag the crop box or its handles, then apply it to the whole document.
-                  </Text>
-                  <HStack justify="space-between" fontSize="sm">
-                    <Text>Selection</Text>
-                    <Text color="gray.600">
-                      {crop ? `${crop.width} x ${crop.height}px` : 'None'}
-                    </Text>
-                  </HStack>
-                  <HStack>
-                    <Button
-                      leftIcon={<Check size={16} />}
-                      colorScheme="blue"
-                      size="sm"
-                      onClick={applyCrop}
-                      flex={1}
-                    >
-                      Apply Crop
-                    </Button>
-                    <Button
-                      leftIcon={<RotateCcw size={16} />}
-                      size="sm"
-                      onClick={() => setCrop(createDefaultCrop(docRef.current))}
-                      flex={1}
-                    >
-                      Reset
-                    </Button>
-                  </HStack>
-                </VStack>
-              )}
-
-              {hasDocument(doc) && activeTool === TOOLS.RESIZE && (
-                <VStack align="stretch" spacing={4}>
-                  <Text fontSize="sm" color="gray.600">
-                    Preview updates as you change dimensions. Apply Resize to save the change.
-                  </Text>
-                  <HStack>
-                    <Box flex={1}>
-                      <Text fontSize="sm" mb={1}>Width</Text>
-                      <Input
-                        aria-label="Resize width"
-                        type="number"
-                        min={MIN_DIMENSION}
-                        max={MAX_DIMENSION}
-                        value={resizeDraft.width}
-                        onChange={(event) => updateResizeWidth(event.target.value)}
-                      />
-                    </Box>
-                    <Box flex={1}>
-                      <Text fontSize="sm" mb={1}>Height</Text>
-                      <Input
-                        aria-label="Resize height"
-                        type="number"
-                        min={MIN_DIMENSION}
-                        max={MAX_DIMENSION}
-                        value={resizeDraft.height}
-                        onChange={(event) => updateResizeHeight(event.target.value)}
-                      />
-                    </Box>
-                  </HStack>
-                  <HStack justify="space-between">
-                    <Text fontSize="sm">Lock aspect</Text>
-                    <Switch aria-label="Lock aspect ratio" isChecked={aspectLocked} onChange={(event) => setAspectLocked(event.target.checked)} />
-                  </HStack>
-                  <Box>
-                    <HStack justify="space-between" mb={2}>
-                      <Text fontSize="sm">Scale</Text>
-                      <Text fontSize="sm" color="gray.600">{resizeDraft.scale}%</Text>
-                    </HStack>
-                    <Slider aria-label="Resize scale" value={resizeDraft.scale} min={1} max={200} onChange={updateResizeScale}>
-                      <SliderTrack><SliderFilledTrack /></SliderTrack>
-                      <SliderThumb />
-                    </Slider>
-                  </Box>
-                  <Button
-                    leftIcon={<Check size={16} />}
-                    colorScheme="blue"
-                    size="sm"
-                    onClick={applyResize}
+          <Panel
+            title="Layers"
+            meta={layerCountLabel}
+            isOpen={openPanels.layers}
+            onToggle={() => togglePanel('layers')}
+            footer={(
+              <>
+                <ChromeIconButton icon={ImagePlus} label="Add image layer" onClick={openFilePicker} />
+                <ChromeIconButton icon={Plus} label="Add blank layer" onClick={addBlankLayer} isDisabled={!docReady} />
+                <ChromeIconButton icon={Copy} label="Duplicate layer" onClick={duplicateActiveLayer} isDisabled={!activeLayer} />
+                <ChromeIconButton icon={ArrowUp} label="Move layer up" onClick={() => moveActiveLayer('up')} isDisabled={activeLayerIndex === -1 || activeLayerIndex >= doc.layers.length - 1} />
+                <ChromeIconButton icon={ArrowDown} label="Move layer down" onClick={() => moveActiveLayer('down')} isDisabled={activeLayerIndex <= 0} />
+                <ChromeIconButton icon={Trash2} label="Delete layer" onClick={deleteActiveLayer} isDisabled={!activeLayer} _hover={{ bg: 'surface.hover', color: 'text.danger' }} />
+              </>
+            )}
+          >
+            {!docReady ? (
+              <Text color="text.muted" fontSize="sm">Layers appear after importing an image.</Text>
+            ) : (
+              <>
+                <HStack spacing={3} mb={3}>
+                  <OptionsLabel>Opacity</OptionsLabel>
+                  <Slider
+                    aria-label="Layer opacity"
+                    value={activeLayer?.opacity ?? 100}
+                    min={0}
+                    max={100}
+                    isDisabled={!activeLayer}
+                    onChange={(opacity) => activeLayer && updateLayerMeta(activeLayer.id, { opacity }, false)}
+                    onChangeEnd={(opacity) => activeLayer && updateLayerMeta(activeLayer.id, { opacity }, true)}
                   >
-                    Apply Resize
-                  </Button>
-                </VStack>
-              )}
-            </Box>
-
-            <Box bg="white" border="1px solid" borderColor="gray.200" borderRadius="md" p={4}>
-              <HStack mb={3}>
-                <Layers size={18} />
-                <Text fontWeight="bold">Layers</Text>
-                <Flex flex="1" />
-                <Tooltip label="Add image layer" hasArrow>
-                  <IconButton
-                    aria-label="Add image layer"
-                    icon={<ImagePlus size={16} />}
-                    size="xs"
-                    onClick={() => fileInputRef.current?.click()}
-                  />
-                </Tooltip>
-                <Tooltip label="Add blank layer" hasArrow>
-                  <IconButton
-                    aria-label="Add blank layer"
-                    icon={<Plus size={16} />}
-                    size="xs"
-                    onClick={addBlankLayer}
-                    isDisabled={!hasDocument(doc)}
-                  />
-                </Tooltip>
-              </HStack>
-
-              <HStack spacing={2} mb={3}>
-                <Tooltip label="Duplicate layer" hasArrow>
-                  <IconButton aria-label="Duplicate layer" icon={<Copy size={16} />} size="xs" onClick={duplicateActiveLayer} isDisabled={!activeLayer} />
-                </Tooltip>
-                <Tooltip label="Move layer up" hasArrow>
-                  <IconButton aria-label="Move layer up" icon={<ArrowUp size={16} />} size="xs" onClick={() => moveActiveLayer('up')} isDisabled={activeLayerIndex === -1 || activeLayerIndex >= doc.layers.length - 1} />
-                </Tooltip>
-                <Tooltip label="Move layer down" hasArrow>
-                  <IconButton aria-label="Move layer down" icon={<ArrowDown size={16} />} size="xs" onClick={() => moveActiveLayer('down')} isDisabled={activeLayerIndex <= 0} />
-                </Tooltip>
-                <Tooltip label="Delete layer" hasArrow>
-                  <IconButton aria-label="Delete layer" icon={<Trash2 size={16} />} size="xs" onClick={deleteActiveLayer} isDisabled={!activeLayer} colorScheme="red" variant="outline" />
-                </Tooltip>
-              </HStack>
-
-              {!hasDocument(doc) ? (
-                <Text color="gray.600" fontSize="sm">Layers appear after importing an image.</Text>
-              ) : (
-                <VStack align="stretch" spacing={2} maxH="34vh" overflowY="auto">
+                    <SliderTrack><SliderFilledTrack /></SliderTrack>
+                    <SliderThumb />
+                  </Slider>
+                  <Text fontSize="xs" color="text.muted" w="36px" textAlign="right">{activeLayer?.opacity ?? 100}%</Text>
+                </HStack>
+                <VStack align="stretch" spacing={0.5} maxH="34vh" overflowY="auto" mx={-1}>
                   {[...doc.layers].reverse().map((layer) => {
                     const isActive = layer.id === doc.activeLayerId;
                     const isSelectedForMove = selectedLayerIdSet.has(layer.id);
@@ -2898,108 +3051,105 @@ function UnifiedPhotoEditor() {
                     const isDropAfter = layerDropTarget?.layerId === layer.id &&
                       layerDropTarget?.placement === 'after';
                     return (
-                      <Box
+                      <Flex
                         key={layer.id}
-                        border="1px solid"
-                        borderColor={isActive ? 'blue.400' : isSelectedForMove ? 'cyan.300' : 'gray.200'}
-                        bg={isActive ? 'blue.50' : isSelectedForMove ? 'cyan.50' : 'white'}
+                        data-layer-row="true"
+                        data-layer-id={layer.id}
+                        aria-current={isActive ? 'true' : undefined}
+                        align="center"
+                        gap={1.5}
+                        h="44px"
+                        px={1}
                         borderRadius="md"
+                        bg={isActive ? 'surface.selected' : isSelectedForMove ? 'surface.grouped' : 'transparent'}
+                        _hover={{ bg: isActive ? 'surface.selected' : 'surface.hover' }}
                         boxShadow={
                           isDropBefore
-                            ? 'inset 0 3px 0 #3182ce'
+                            ? 'inset 0 2px 0 var(--chakra-colors-accent-default)'
                             : isDropAfter
-                              ? 'inset 0 -3px 0 #3182ce'
+                              ? 'inset 0 -2px 0 var(--chakra-colors-accent-default)'
                               : undefined
                         }
                         opacity={isDragging ? 0.55 : 1}
-                        p={2}
                         onClick={(event) => handleLayerRowClick(event, layer.id)}
                         onDragOver={(event) => handleLayerDragOver(event, layer.id)}
                         onDrop={(event) => handleLayerDrop(event, layer.id)}
                         cursor="pointer"
                       >
-                        <HStack align="center" spacing={2}>
-                          <Checkbox
-                            aria-label={`Select ${layer.name} for move`}
-                            isChecked={isSelectedForMove}
-                            size="sm"
-                            onClick={(event) => event.stopPropagation()}
-                            onChange={(event) => toggleLayerSelection(layer.id, event.target.checked)}
-                          />
-                          <Tooltip label="Drag to reorder" hasArrow>
-                            <Box
-                              aria-label="Drag layer"
-                              color="gray.500"
-                              cursor={isDragging ? 'grabbing' : 'grab'}
-                              display="flex"
-                              alignItems="center"
-                              justifyContent="center"
-                              flexShrink={0}
-                              h="44px"
-                              w="18px"
-                              draggable
-                              onClick={(event) => event.stopPropagation()}
-                              onDragStart={(event) => handleLayerDragStart(event, layer.id)}
-                              onDragEnd={handleLayerDragEnd}
-                            >
-                              <GripVertical size={16} />
-                            </Box>
+                        <ChromeIconButton
+                          icon={layer.visible ? Eye : EyeOff}
+                          label={layer.visible ? 'Hide layer' : 'Show layer'}
+                          tooltipPlacement="left"
+                          iconSize={15}
+                          color={layer.visible ? 'text.primary' : 'text.subtle'}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            updateLayerMeta(layer.id, { visible: !layer.visible }, true);
+                          }}
+                        />
+                        <LayerThumbnail layer={layer} client={rasterClientRef.current} suspended={drawingState.pending || drawingState.preparing} />
+                        <Input
+                          value={layer.name}
+                          aria-label={`Layer name: ${layer.name}`}
+                          variant="unstyled"
+                          size="sm"
+                          flex={1}
+                          minW={0}
+                          h="26px"
+                          px={1.5}
+                          borderRadius="sm"
+                          fontWeight={isActive ? 'semibold' : 'normal'}
+                          _focus={{ bg: 'field.bg', boxShadow: '0 0 0 1px var(--chakra-colors-accent-default)' }}
+                          onChange={(event) => updateLayerMeta(layer.id, { name: event.target.value }, false)}
+                          onBlur={() => commitLayerName(layer.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') event.currentTarget.blur();
+                          }}
+                        />
+                        {isTextLayer(layer) && (
+                          <Tooltip label="Text layer" hasArrow>
+                            <Flex flexShrink={0} color="text.muted"><Type size={14} /></Flex>
                           </Tooltip>
-                          <LayerThumbnail layer={layer} client={rasterClientRef.current} suspended={drawingState.pending || drawingState.preparing} />
-                          <Box flex={1} minW={0}>
-                            <Input
-                              value={layer.name}
-                              aria-label={`Layer name: ${layer.name}`}
-                              size="sm"
-                              fontWeight={isActive ? 'semibold' : 'normal'}
-                              onChange={(event) => updateLayerMeta(layer.id, { name: event.target.value }, false)}
-                              onBlur={() => commitLayerName(layer.id)}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') event.currentTarget.blur();
-                              }}
-                            />
-                            {isTextLayer(layer) && <Badge fontSize="xs" colorScheme="purple">Text</Badge>}
-                            <HStack mt={2} spacing={2}>
-                              <Tooltip label={layer.visible ? 'Hide layer' : 'Show layer'} hasArrow>
-                                <IconButton
-                                  aria-label={layer.visible ? 'Hide layer' : 'Show layer'}
-                                  icon={layer.visible ? <Eye size={15} /> : <EyeOff size={15} />}
-                                  size="xs"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    updateLayerMeta(layer.id, { visible: !layer.visible }, true);
-                                  }}
-                                />
-                              </Tooltip>
-                              <Box flex={1}>
-                                <Slider
-                                  value={layer.opacity}
-                                  min={0}
-                                  max={100}
-                                  onChange={(opacity) => updateLayerMeta(layer.id, { opacity }, false)}
-                                  onChangeEnd={(opacity) => updateLayerMeta(layer.id, { opacity }, true)}
-                                >
-                                  <SliderTrack><SliderFilledTrack /></SliderTrack>
-                                  <SliderThumb />
-                                </Slider>
-                              </Box>
-                              <Text fontSize="xs" color="gray.600" w="38px" textAlign="right">
-                                {layer.opacity}%
-                              </Text>
-                            </HStack>
+                        )}
+                        <Checkbox
+                          aria-label={`Select ${layer.name} for move`}
+                          isChecked={isSelectedForMove}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={(event) => toggleLayerSelection(layer.id, event.target.checked)}
+                        />
+                        <Tooltip label="Drag to reorder" hasArrow>
+                          <Box
+                            aria-label="Drag layer"
+                            color="text.subtle"
+                            cursor={isDragging ? 'grabbing' : 'grab'}
+                            display="flex"
+                            alignItems="center"
+                            justifyContent="center"
+                            flexShrink={0}
+                            h="32px"
+                            w="16px"
+                            draggable
+                            onClick={(event) => event.stopPropagation()}
+                            onDragStart={(event) => handleLayerDragStart(event, layer.id)}
+                            onDragEnd={handleLayerDragEnd}
+                          >
+                            <GripVertical size={14} />
                           </Box>
-                        </HStack>
-                      </Box>
+                        </Tooltip>
+                      </Flex>
                     );
                   })}
                 </VStack>
-              )}
-            </Box>
+              </>
+            )}
+          </Panel>
 
-            <Box bg="white" border="1px solid" borderColor="gray.200" borderRadius="md" p={4}>
-              <HStack mb={3}>
-                <ScanText size={18} />
-                <Text fontWeight="bold">OCR</Text>
+          <Panel
+            title="Text Recognition"
+            isOpen={openPanels.ocr}
+            onToggle={() => togglePanel('ocr')}
+            actions={(
+              <HStack spacing={1.5}>
                 <Tooltip
                   label="OCR runs locally in your browser against the current canvas. The image is not uploaded; only the OCR engine and English language data may download and cache in your browser."
                   hasArrow
@@ -3009,135 +3159,120 @@ function UnifiedPhotoEditor() {
                     as="span"
                     display="inline-flex"
                     alignItems="center"
-                    color="gray.500"
+                    color="text.subtle"
                     cursor="help"
                     tabIndex={0}
                   >
-                    <Info size={15} />
+                    <Info size={14} />
                   </Box>
                 </Tooltip>
-                <Flex flex="1" />
-                <Badge colorScheme="gray">English</Badge>
+                <Badge fontSize="10px" variant="subtle">English</Badge>
               </HStack>
+            )}
+          >
+            {!docReady ? (
+              <Text color="text.muted" fontSize="sm">
+                Import an image to enable OCR.
+              </Text>
+            ) : (
+              <VStack align="stretch" spacing={3}>
+                <HStack>
+                  <Button
+                    leftIcon={<ScanText size={15} />}
+                    variant="accent"
+                    onClick={handleRunOcr}
+                    isLoading={isOcrRunning}
+                    loadingText="Reading"
+                    isDisabled={isOcrRunning}
+                    flex={1}
+                  >
+                    Run OCR
+                  </Button>
+                  <Button
+                    leftIcon={isOcrRunning ? <X size={15} /> : <Trash2 size={15} />}
+                    variant="subtle"
+                    onClick={isOcrRunning ? cancelOcr : clearOcr}
+                    isDisabled={!isOcrRunning && !hasOcrText && !ocrError}
+                  >
+                    {isOcrRunning ? 'Cancel' : 'Clear'}
+                  </Button>
+                </HStack>
 
-              {!hasDocument(doc) ? (
-                <Text color="gray.600" fontSize="sm">
-                  Import an image to enable OCR.
-                </Text>
-              ) : (
-                <VStack align="stretch" spacing={3}>
-                  <HStack>
-                    <Button
-                      leftIcon={<ScanText size={16} />}
-                      colorScheme="blue"
-                      size="sm"
-                      onClick={handleRunOcr}
-                      isLoading={isOcrRunning}
-                      loadingText="Reading"
-                      isDisabled={isOcrRunning}
-                      flex={1}
-                    >
-                      Run OCR
-                    </Button>
-                    <Button
-                      leftIcon={isOcrRunning ? <X size={16} /> : <Trash2 size={16} />}
-                      size="sm"
-                      onClick={isOcrRunning ? cancelOcr : clearOcr}
-                      isDisabled={!isOcrRunning && !hasOcrText && !ocrError}
-                      variant="outline"
-                    >
-                      {isOcrRunning ? 'Cancel' : 'Clear'}
+                {(isOcrRunning || ocrStatus === 'succeeded' || ocrStatus === 'canceled') && (
+                  <Box>
+                    <HStack justify="space-between" mb={1} fontSize="xs" color="text.muted">
+                      <Text>{ocrStatusLabel || 'Ready'}</Text>
+                      {isOcrRunning && <Text>{ocrProgress}%</Text>}
+                      {!isOcrRunning && ocrConfidence !== null && <Text>{ocrConfidence}% confidence</Text>}
+                    </HStack>
+                    {isOcrRunning && (
+                      <Progress value={ocrProgress} size="xs" borderRadius="full" />
+                    )}
+                  </Box>
+                )}
+
+                {ocrError && (
+                  <Text color="text.danger" fontSize="sm">
+                    {ocrError}
+                  </Text>
+                )}
+
+                <Textarea
+                  value={ocrText}
+                  onChange={(event) => setOcrText(event.target.value)}
+                  placeholder="Recognized text"
+                  minH="132px"
+                  resize="vertical"
+                  fontFamily="mono"
+                  fontSize="xs"
+                />
+
+                {selectedOcrWordIds.length > 0 && (
+                  <HStack justify="space-between">
+                    <Text fontSize="xs" color="text.muted">
+                      {selectedOcrWordIds.length} word{selectedOcrWordIds.length === 1 ? '' : 's'} selected
+                    </Text>
+                    <Button size="xs" variant="ghost" onClick={clearOcrSelection}>
+                      Clear Selection
                     </Button>
                   </HStack>
+                )}
 
-                  {(isOcrRunning || ocrStatus === 'succeeded' || ocrStatus === 'canceled') && (
-                    <Box>
-                      <HStack justify="space-between" mb={1}>
-                        <Text fontSize="sm" color="gray.600">
-                          {ocrStatusLabel || 'Ready'}
-                        </Text>
-                        {isOcrRunning && (
-                          <Text fontSize="sm" color="gray.600">
-                            {ocrProgress}%
-                          </Text>
-                        )}
-                        {!isOcrRunning && ocrConfidence !== null && (
-                          <Text fontSize="sm" color="gray.600">
-                            {ocrConfidence}% confidence
-                          </Text>
-                        )}
-                      </HStack>
-                      {isOcrRunning && (
-                        <Progress value={ocrProgress} size="sm" borderRadius="full" />
-                      )}
-                    </Box>
-                  )}
-
-                  {ocrError && (
-                    <Text color="red.600" fontSize="sm">
-                      {ocrError}
-                    </Text>
-                  )}
-
-                  <Textarea
-                    value={ocrText}
-                    onChange={(event) => setOcrText(event.target.value)}
-                    placeholder="Recognized text"
-                    minH="132px"
-                    resize="vertical"
-                    fontFamily="mono"
-                    fontSize="sm"
-                  />
-
-                  {selectedOcrWordIds.length > 0 && (
-                    <HStack justify="space-between">
-                      <Text fontSize="sm" color="gray.600">
-                        {selectedOcrWordIds.length} word{selectedOcrWordIds.length === 1 ? '' : 's'} selected
-                      </Text>
-                      <Button size="xs" variant="ghost" onClick={clearOcrSelection}>
-                        Clear Selection
-                      </Button>
-                    </HStack>
-                  )}
-
+                <HStack spacing={2}>
                   <Button
-                    leftIcon={<Copy size={16} />}
-                    size="sm"
-                    colorScheme="blue"
-                    variant="outline"
+                    leftIcon={<Copy size={15} />}
+                    variant="subtle"
                     onClick={handleCopySelectedOcrText}
                     isDisabled={!hasSelectedOcrText}
+                    flex={1}
                   >
                     Copy Selection
                   </Button>
-
                   <Button
-                    leftIcon={<Copy size={16} />}
-                    size="sm"
+                    leftIcon={<Copy size={15} />}
+                    variant="subtle"
                     onClick={handleCopyOcrText}
                     isDisabled={!hasOcrText}
+                    flex={1}
                   >
                     Copy All Text
                   </Button>
-                </VStack>
-              )}
-            </Box>
+                </HStack>
+              </VStack>
+            )}
+          </Panel>
 
-            <Box bg="white" border="1px solid" borderColor="gray.200" borderRadius="md" p={4}>
-              <Text fontWeight="bold" mb={3}>Export</Text>
-              {hasDocument(doc) ? (
-                <ExportControls />
-              ) : (
-                <Text color="gray.600" fontSize="sm">
-                  Import an image to enable copy and download controls.
-                </Text>
-              )}
-            </Box>
-          </VStack>
-        </Grid>
-
-        <Text textAlign="center" fontSize="xs" color="gray.500">by Alex Zidros</Text>
-      </VStack>
+          <Panel title="Export" isOpen={openPanels.export} onToggle={() => togglePanel('export')}>
+            {docReady ? (
+              <ExportControls />
+            ) : (
+              <Text color="text.muted" fontSize="sm">
+                Import an image to enable copy and download controls.
+              </Text>
+            )}
+          </Panel>
+        </Box>
+      </Grid>
     </Box>
   );
 }

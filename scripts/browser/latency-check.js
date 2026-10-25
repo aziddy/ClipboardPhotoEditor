@@ -165,7 +165,7 @@
     if (waitForWork) await settled();
   };
   const dimensions = () => {
-    const match = document.querySelector('#root').textContent.match(/(\d+)\s*x\s*(\d+)px/i);
+    const match = document.querySelector('[data-document-size]')?.getAttribute('data-document-size').match(/^(\d+)x(\d+)$/);
     assert(match, 'Document dimensions unavailable');
     return { width: Number(match[1]), height: Number(match[2]) };
   };
@@ -251,7 +251,7 @@
   };
   const red = (value) => value[0] > 180 && value[0] - value[1] > 25 && value[0] - value[2] > 25;
   const near = (a, b, tolerance = 3) => a.every((value, index) => Math.abs(value - b[index]) <= tolerance);
-  const layerRow = (name) => [...document.querySelectorAll('input')].find((input) => input.value === name)?.parentElement.parentElement.parentElement;
+  const layerRow = (name) => [...document.querySelectorAll('input')].find((input) => input.value === name)?.closest('[data-layer-row]');
   const captureDownload = async (action) => {
     const create = URL.createObjectURL.bind(URL), originalCreate = URL.createObjectURL;
     const originalClick = HTMLAnchorElement.prototype.click, blobs = new Map();
@@ -486,7 +486,7 @@
   };
 
   const blankEndpoint = async () => {
-    await fixture(false); await click('Add Blank Layer'); await click('Brush');
+    await fixture(false); await click('Add blank layer'); await click('Brush');
     const view = geometry(), from = { x: 100, y: 100 }, to = { x: 400, y: 300 };
     const previousDelay = controls.delayMs; controls.delayMs = Math.max(250, previousDelay);
     try {
@@ -504,7 +504,7 @@
       await click('Redo');
       assert(red(pixel(view, to)), 'Redo clipped newly painted blank-layer bounds');
 
-      await click('Add Blank Layer'); await click('Brush');
+      await click('Add blank layer'); await click('Brush');
       const canceledView = geometry();
       const acceptedFrom = { x: 460, y: 100 }, acceptedTo = { x: 500, y: 100 };
       const misleadingSegment = { x: 250, y: 50 };
@@ -549,12 +549,14 @@
     await importImage(600, 480, '#008000');
     await importImage(600, 480, '#0000ff');
     await importImage(600, 480, '#ff0000');
-    const row = (name) => [...document.querySelectorAll('input')].find((input) => input.value === name)?.parentElement.parentElement.parentElement;
-    const middle = row('Image 2'), top = row('Image 3');
-    assert(middle && top, 'Layer controls unavailable');
-    await sliderTo(top.querySelector('[role=slider]'), 25);
-    await sliderTo(middle.querySelector('[role=slider]'), 45);
+    const middle = layerRow('Image 2'), top = layerRow('Image 3');
+    const opacity = () => document.querySelector('[role=slider][aria-label="Layer opacity"]');
+    assert(middle && top && opacity(), 'Layer controls unavailable');
+    // Opacity applies to the selected layer, so select each layer before setting it.
+    top.click(); await frame(); await settled();
+    await sliderTo(opacity(), 25);
     middle.click(); await frame(); await settled();
+    await sliderTo(opacity(), 45);
     await click('Eraser');
     const size = [...document.querySelectorAll('[role=slider]')].find((slider) => visible(slider) && slider.getAttribute('aria-valuemax') === '80');
     await sliderTo(size, 20); await settled();

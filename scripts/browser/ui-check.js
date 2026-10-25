@@ -43,7 +43,7 @@ if (new URLSearchParams(window.location.search).get('uicheck') === 'ocr') {
     await pause(300);
   };
   const dims = () => {
-    const m = document.querySelector('#root').textContent.match(/(\d+)\s*x\s*(\d+)px/i);
+    const m = document.querySelector('[data-document-size]')?.getAttribute('data-document-size').match(/^(\d+)x(\d+)$/);
     return m ? {
       width: +m[1],
       height: +m[2]
@@ -350,8 +350,14 @@ if (new URLSearchParams(window.location.search).get('uicheck') === 'ocr') {
       assert(sameDisplay(main(), drawn), 'Showing changed pixels');
       const inputs = [...document.querySelectorAll('input')].filter(x => x.value === 'Image 2');
       assert(inputs.length === 1, 'Layer controls missing');
-      const row = inputs[0].parentElement.parentElement;
-      const slider = row.querySelector('[role=slider]');
+      // Opacity applies to the selected layer from the Layers panel header.
+      const row = inputs[0].closest('[data-layer-row]');
+      if (row.getAttribute('aria-current') !== 'true') {
+        row.click();
+        await idle();
+      }
+      const slider = document.querySelector('[role=slider][aria-label="Layer opacity"]');
+      assert(slider, 'Layer opacity control missing');
       const originalPixels = await exportedCanvas();
       const originalPostMessage = Worker.prototype.postMessage;
       const workers = new Map();

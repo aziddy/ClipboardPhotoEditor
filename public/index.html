@@ -3,15 +3,27 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#1e1e1e" />
     <meta
       name="description"
       content="Clipboard Photo Editor - Edit and save clipboard images"
     />
     <title>Clipboard Photo Editor</title>
+    <style>
+      html { background: #1e1e1e; color-scheme: dark; }
+      html[data-theme="light"] { background: #f3f3f3; color-scheme: light; }
+    </style>
+    <script>
+      // Apply the saved interface theme before React loads so the page does not flash.
+      (function () {
+        var mode = 'dark';
+        try { if (localStorage.getItem('clipboard-photo-editor-color-mode') === 'light') mode = 'light'; } catch (error) {}
+        document.documentElement.setAttribute('data-theme', mode);
+      })();
+    </script>
   </head>
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>
     <div id="root"></div>
   </body>
-</html> 
+</html>

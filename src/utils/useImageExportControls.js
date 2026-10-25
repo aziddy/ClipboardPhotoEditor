@@ -1,10 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import {
+  Box,
   Button,
   VStack,
   Text,
   HStack,
-  Divider,
   Tooltip,
 } from '@chakra-ui/react';
 import { 
@@ -158,69 +158,70 @@ export const useImageExportControls = (canvasSource, toast, downloadPrefix = 'ed
 
   // UI Components
   const ExportControls = () => (
-    <>
-      <QualitySlider 
+    <VStack w="100%" spacing={4} align="stretch">
+      <QualitySlider
         initialValue={jpegQuality}
         onQualityChange={handleQualityChange}
       />
 
-      <Divider />
-
-      <VStack w="100%" spacing={2}>
-        <Text fontWeight="bold">Output Sizes:</Text>
-        {!automaticSizeUpdates && <Button size="sm" onClick={updateOutputSizes} isLoading={isExportBusy}>Calculate sizes</Button>}
-        <HStack w="100%" justify="space-between">
-          <Text>PNG:</Text>
-          <Text>{formatSizeDisplay(outputSizes.png)}</Text>
+      <Box>
+        <HStack justify="space-between" mb={2}>
+          <Text fontSize="xs" fontWeight="semibold" color="text.muted">Output sizes</Text>
+          {!automaticSizeUpdates && <Button size="xs" variant="subtle" onClick={updateOutputSizes} isLoading={isExportBusy}>Calculate sizes</Button>}
         </HStack>
-        <HStack w="100%" justify="space-between">
-          <Text>JPG:</Text>
-          <Text>{formatSizeDisplay(outputSizes.jpg)}</Text>
-        </HStack>
-      </VStack>
+        <VStack spacing={1} align="stretch" fontSize="sm">
+          <HStack justify="space-between">
+            <Text color="text.muted">PNG:</Text>
+            <Text>{formatSizeDisplay(outputSizes.png)}</Text>
+          </HStack>
+          <HStack justify="space-between">
+            <Text color="text.muted">JPG:</Text>
+            <Text>{formatSizeDisplay(outputSizes.jpg)}</Text>
+          </HStack>
+        </VStack>
+      </Box>
 
-      <Divider />
-
-      <VStack w="100%" spacing={3} align="stretch">
-        <HStack w="100%" spacing={4}>
-          <Button 
-            colorScheme="blue" 
+      <VStack w="100%" spacing={2} align="stretch">
+        <HStack w="100%" spacing={2}>
+          <Button
+            variant="accent"
             onClick={() => handleCopyToPNG()}
             isDisabled={isExportBusy}
             flex={1}
           >
             Copy as PNG
           </Button>
-          <Tooltip 
-            label="Browsers only support PNG format for clipboard operations" 
+          <Tooltip
+            label="Browsers only support PNG format for clipboard operations"
             placement="top"
             hasArrow
           >
-            <Button 
-              color="white" 
-              bg="blue.300"
-              onClick={handleCopyToJPG}
-              flex={1}
-              isDisabled={true}
-              opacity={0.6}
-            >
-              Copy as JPEG
-            </Button>
+            {/* Disabled buttons do not receive hover events, so the wrapper shows the tooltip. */}
+            <Box flex={1} cursor="not-allowed">
+              <Button
+                variant="subtle"
+                onClick={handleCopyToJPG}
+                w="100%"
+                pointerEvents="none"
+                isDisabled={true}
+              >
+                Copy as JPEG
+              </Button>
+            </Box>
           </Tooltip>
         </HStack>
 
-        <HStack w="100%" spacing={4}>
-          <Button 
-            colorScheme="green" 
+        <HStack w="100%" spacing={2}>
+          <Button
+            variant="subtle"
             onClick={handleDownloadPNG}
             isDisabled={isExportBusy}
             flex={1}
           >
             Download PNG
           </Button>
-          <Button 
-            color="white" 
-            bg="green.400"
+          <Button
+            variant="subtle"
             onClick={handleDownloadJPEG}
             isDisabled={isExportBusy}
             flex={1}
@@ -229,7 +230,7 @@ export const useImageExportControls = (canvasSource, toast, downloadPrefix = 'ed
           </Button>
         </HStack>
       </VStack>
-    </>
+    </VStack>
   );
 
   return {

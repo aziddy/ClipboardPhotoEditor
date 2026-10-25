@@ -89,6 +89,8 @@ Open `http://localhost:4176/?textcheck` for text editing, undo/cancel, duplicate
 
 1. Paste, drop, or import an image to create the document.
 2. Import more images to add them as layers.
-3. Use the toolbar for move, text, brush, eraser, crop, and resize tools.
-4. Use the Layers panel to select, reorder, duplicate, hide, delete, rename, or fade layers.
-5. Copy the composed image to your clipboard or download it as PNG/JPEG.
+3. Pick a tool from the strip on the left: move, crop, resize, brush, eraser, text, or pan. The options bar above the canvas shows the selected tool's settings and its Apply/Reset actions.
+4. Use the Layers panel to select, reorder, duplicate, hide, delete, or rename layers. Its **Opacity** slider fades the selected layer. Cmd/Ctrl/Shift-click rows, or tick their checkboxes, to move several layers together.
+5. Copy the composed image to your clipboard, or download it as PNG/JPEG from the Export panel or the **File** menu.
+
+The **File**, **Edit**, **Image**, **Layer**, **View**, and **Window** menus repeat the main actions. Panels on the right start expanded and collapse from their headers or from the **Window** menu; **Image → Recognize Text** reopens **Text Recognition** if you collapsed it. The editor starts in a dark interface; switch to light with the sun button in the top bar or **View → Light Interface**. Your choice is saved in this browser.

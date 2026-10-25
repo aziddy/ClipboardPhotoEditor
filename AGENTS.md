@@ -4,8 +4,9 @@
 
 This React 18 application uses Create React App and Chakra UI to resize, crop, and draw on images in the browser.
 
-- `src/index.js` mounts the app and Chakra provider; `src/App.js` defines the editor tabs.
-- `src/components/` contains the three `ClipboardPhoto*.js` editors.
+- `src/index.js` mounts the app and Chakra provider; `src/App.js` renders `UnifiedPhotoEditor`.
+- `src/theme.js` defines the Chakra theme: dark and light semantic color tokens (`app.bg`, `panel.*`, `field.*`, `text.*`, `accent.*`, and others), dense component defaults, and the `accent`/`subtle` button variants. Use these tokens instead of raw `gray.*` or hex colors so both interfaces stay consistent.
+- `src/components/UnifiedPhotoEditor.js` is the editor; `EditorChrome.js` holds its presentational pieces (menu bar, panels, tool and icon buttons, color swatch) and `TextEditing.js` its text controls. The older `ClipboardPhoto*.js` editors are not mounted.
 - `src/utils/` contains shared upload hooks, canvas/export helpers, export controls, and `QualitySlider.js`. Reuse these across editors.
 - `public/index.html` is the HTML shell; place static assets in `public/`.
 - `build/` is generated output. No dedicated test or asset directories currently exist.
