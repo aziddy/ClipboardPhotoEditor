@@ -1,4 +1,4 @@
-import { DEFAULT_TEXT, drawTextLayer, measureTextLayout, updateTextLayer } from './textLayers';
+import { contrastingBackground, DEFAULT_TEXT, drawTextLayer, measureTextLayout, textSignature, updateTextLayer } from './textLayers';
 import { applyLayerTransform, cloneLayer, cropDocument, editorReducer, getLayerDocumentBounds, resizeDocument } from './editorLayers';
 import { RasterEngine } from './rasterEngine';
 import { MemoryRasterStorage } from './rasterStorage';
@@ -21,6 +21,27 @@ test('multiline layout preserves empty lines and expands tabs consistently', () 
   drawTextLayer(ctx, layer);
   expect(ctx.font).toBe('italic bold 32px sans-serif');
   expect(ctx.fillText.mock.calls.map(([line, x]) => [line, x])).toEqual(layer.textLayout.lines.map((line) => [line, layer.textLayout.width / 2]));
+});
+
+test('labels preserve the text color and layout and paint one rounded box behind all lines', () => {
+  expect(contrastingBackground('#ffffff')).toBe('#000000');
+  expect(contrastingBackground('#101020')).toBe('#ffffff');
+  const original = textLayer({ color: '#ffffff' });
+  expect(original.text.backgroundColor).toBeNull();
+  const label = updateTextLayer(original, { backgroundColor: '#ff0000' }, context());
+  expect(label.text.color).toBe(original.text.color);
+  expect(label.textLayout).toEqual(original.textLayout);
+  expect(textSignature(label)).not.toBe(textSignature(original));
+  const ctx = { ...context(), beginPath: jest.fn(), roundRect: jest.fn() };
+  ctx.fill = jest.fn(() => expect(ctx.fillStyle).toBe('#ff0000'));
+  drawTextLayer(ctx, label);
+  const { width, height, padding } = label.textLayout;
+  expect(ctx.roundRect).toHaveBeenCalledWith(0, 0, width, height, padding);
+  expect(ctx.fill).toHaveBeenCalledTimes(1);
+  expect(ctx.fill.mock.invocationCallOrder[0]).toBeLessThan(ctx.fillText.mock.invocationCallOrder[0]);
+  expect(ctx.fillStyle).toBe('#ffffff');
+  expect(ctx.fillText).toHaveBeenCalledTimes(2);
+  expect(textSignature(updateTextLayer(label, { backgroundColor: null }, context()))).toBe(textSignature(original));
 });
 
 test('text limits reject oversized content before allocating image surfaces', () => {

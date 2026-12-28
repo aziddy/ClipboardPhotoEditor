@@ -14,7 +14,7 @@ Editable text layers contain text, typography, measured line layout, bounds, and
 | Unpersisted stroke tiles | 32 MiB maximum, included in the 80 MiB pool; pressure spills to disk |
 | Retained source preview surfaces | At most 16 MiB, included in the same 80 MiB pool |
 | Tile working surfaces | 16 MiB allowance; source sampling patches are bounded |
-| Live drawing planes | At most 24 MiB including installation; retained planes use at most 18 MiB |
+| Live drawing planes | At most 24 MiB during installation or a shape drag, with 18 MiB retained between strokes |
 | Accepted drawing coordinates | 4 MiB including one 64 KiB transferable batch; at most 2,048 stroke headers |
 | Temporary disk data | 2 GiB per editor session, subject to the browser's available quota |
 | Memory-only storage fallback | 256 MiB; a separate limit from the decoded tile cache |
@@ -54,6 +54,10 @@ The production build, ESLint, and all 85 Jest tests pass. Chrome and Safari each
 Raw tiles trade disk space for fast reads and exact pixels. Smaller preview levels reduce preview rendering cost. A cold image or a large export may take longer than it did with every original canvas already in RAM.
 
 Brush and eraser feedback uses three bounded viewport planes: layers below the active layer, the editable active layer at full opacity, and layers above it. Animation frames apply accepted coordinates directly to the active plane and composite its opacity once. Erasing reveals the lower layers. Source and document clipping remain in effect, including transformed layers. The planes are prepared when the view or active layer changes; input arriving during preparation is buffered.
+
+An arrow, line, or rectangle preview uses a temporary copy of the active plane. Each frame starts from the original plane, so moving the pointer replaces the preview without leaving a trail. Only the two endpoints enter the stroke queue on release. The worker draws the same path at native resolution in tiles along the outline. Cancellation discards the temporary plane without creating a raster version.
+
+The optional rounded background of a text label is part of its editable style. For a translucent label the worker draws the box and letters together in output tiles before applying layer opacity once.
 
 The worker processes the same strokes in order using original-resolution tiles. Ordinary pointer batches reuse private dirty tiles without disk writes, mip rebuilding, or collection. Finishing a stroke flushes those tiles, rebuilds affected preview levels, and commits the authoritative bounds. The optimistic display stays visible until all accepted strokes are painted and acknowledged. Each stroke gets its own undo step, and new strokes can begin while earlier strokes save. Thumbnails wait until drawing is idle.
 

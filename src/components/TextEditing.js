@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Box, Button, Checkbox, FormControl, FormLabel, HStack, Input, Select, Text, Textarea, VStack } from '@chakra-ui/react';
-import { TEXT_FONTS, TEXT_LIMIT } from '../utils/textLayers';
+import { contrastingBackground, TEXT_FONTS, TEXT_LIMIT } from '../utils/textLayers';
 import { ColorSwatchInput } from './EditorChrome';
 
 const labelProps = { fontSize: 'xs', color: 'text.muted', mb: 1 };
@@ -50,6 +50,16 @@ export const TextControls = ({ editing, onDone, onCancel, onNew, onEdit, canEdit
             onChange={(event) => update({ color: event.target.value })} />
         </HStack>
       </HStack>
+      <HStack justify="space-between" minH="32px">
+        <Checkbox isChecked={Boolean(text.backgroundColor)}
+          onChange={(event) => update({ backgroundColor: event.target.checked ? contrastingBackground(text.color) : null })}>
+          Background
+        </Checkbox>
+        {text.backgroundColor && (
+          <ColorSwatchInput aria-label="Text background color" size="28px" value={text.backgroundColor}
+            onChange={(event) => update({ backgroundColor: event.target.value })} />
+        )}
+      </HStack>
       <FormControl>
         <FormLabel {...labelProps} htmlFor="text-alignment">Alignment</FormLabel>
         <Select id="text-alignment" value={text.align} onChange={(event) => update({ align: event.target.value })}>
@@ -79,8 +89,8 @@ export const InlineTextEditor = ({ layer, matrix, onChange, onKeyDown }) => {
       <textarea ref={ref} aria-label="Edit text on image" value={text.value} maxLength={TEXT_LIMIT} wrap="off"
         placeholder="Type text" onChange={(event) => onChange({ value: event.target.value })} onKeyDown={onKeyDown}
         style={{ display: 'block', boxSizing: 'border-box', width: '100%', height: '100%', minWidth: 0,
-          padding: layout.padding, border: 0, outline: '1px solid var(--chakra-colors-accent-default)', borderRadius: 0, resize: 'none',
-          overflow: 'hidden', background: 'transparent', color: text.color, caretColor: text.color,
+          padding: layout.padding, border: 0, outline: '1px solid var(--chakra-colors-accent-default)', borderRadius: text.backgroundColor ? layout.padding : 0, resize: 'none',
+          overflow: 'hidden', background: text.backgroundColor || 'transparent', color: text.color, caretColor: text.color,
           fontFamily: text.fontFamily, fontSize: text.fontSize, fontWeight: text.bold ? 'bold' : 'normal',
           fontStyle: text.italic ? 'italic' : 'normal', lineHeight: `${layout.lineHeight}px`, textAlign: text.align,
           opacity: layer.opacity / 100, whiteSpace: 'pre', tabSize: 4 }} />

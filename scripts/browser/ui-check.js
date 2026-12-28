@@ -206,8 +206,7 @@ if (new URLSearchParams(window.location.search).get('uicheck') === 'ocr') {
     await sliderTo(slider, value);
     await click('Apply');
   };
-  const stroke = async (tool, from, to, pointerType = 'mouse') => {
-    await click(tool);
+  const drawingPointer = (pointerType = 'mouse') => {
     const c = main();
     const rect = c.getBoundingClientRect();
     const d = dims();
@@ -220,12 +219,20 @@ if (new URLSearchParams(window.location.search).get('uicheck') === 'ocr') {
       pointerType,
       isPrimary: true,
       button: 0,
-      buttons: type === 'pointerup' ? 0 : 1,
+      buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
       bubbles: true,
       cancelable: true,
       clientX: rect.left + left + p.x * fit,
       clientY: rect.top + top + p.y * fit
     }));
+    const pixel = (x, y) => c.getContext('2d').getImageData(
+      (left + x * fit) * c.width / rect.width, (top + y * fit) * c.height / rect.height, 1, 1
+    ).data;
+    return { emit, pixel };
+  };
+  const stroke = async (tool, from, to, pointerType = 'mouse') => {
+    await click(tool);
+    const { emit } = drawingPointer(pointerType);
     emit('pointerdown', from);
     await pause(50);
     emit('pointermove', to);
@@ -580,6 +587,59 @@ if (new URLSearchParams(window.location.search).get('uicheck') === 'ocr') {
       assert(!main(), 'Canceled import restored an old document');
       await importFile('background');
       assert(dims().width === 600 && dims().height === 480, 'Import after cancellation failed');
+    });
+    const pink = ([r, g, b]) => r > 230 && g > 125 && g < 150 && b > 130 && b < 155;
+    const background = ([r, g, b]) => r === 226 && g === 232 && b === 240;
+    const key = (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    await check('Arrow preview follows the pointer at layer opacity and cancels without painting', async () => {
+      await click('Add blank layer');
+      await sliderTo(document.querySelector('[role=slider][aria-label="Layer opacity"]'), 50);
+      await click('Arrow');
+      const { emit, pixel } = drawingPointer('pen');
+      const start = { x: 60, y: 60 }, end = { x: 330, y: 60 };
+      emit('pointerdown', start);
+      emit('pointermove', { x: 60, y: 340 });
+      await until(() => pink(pixel(60, 180)));
+      emit('pointermove', end);
+      await until(() => pink(pixel(180, 60)));
+      assert(background(pixel(60, 180)), 'Previous drag position left a trail');
+      key('Escape'); emit('pointerup', end); await idle();
+      assert(background(pixel(180, 60)), 'Escape left preview ink');
+      emit('pointerdown', start); emit('pointermove', end); emit('pointercancel', end);
+      await idle();
+      assert(background((await exportedCanvas()).getContext('2d').getImageData(180, 60, 1, 1).data),
+        'Canceled arrow was exported');
+    });
+    await check('Shape shortcuts, rapid drawing, reverse rectangle, PNG pixels and single-step undo', async () => {
+      const draw = (from, to) => {
+        const { emit } = drawingPointer('touch');
+        emit('pointerdown', from); emit('pointermove', to); emit('pointerup', to);
+      };
+      const select = async (number, tool) => {
+        key(number);
+        await until(() => button(tool).getAttribute('aria-pressed') === 'true');
+      };
+      await select('8', 'Arrow');
+      draw({ x: 60, y: 60 }, { x: 330, y: 60 });
+      draw({ x: 190, y: 15 }, { x: 190, y: 105 });
+      await select('9', 'Line');
+      draw({ x: 70, y: 125 }, { x: 540, y: 125 });
+      await select('0', 'Rectangle');
+      draw({ x: 540, y: 400 }, { x: 40, y: 180 });
+      const output = await exportedCanvas();
+      const pixel = (x, y) => output.getContext('2d').getImageData(x, y, 1, 1).data;
+      for (const [x, y] of [[190, 60], [190, 95], [306, 42], [306, 78], [300, 125],
+        [40, 230], [250, 400], [540, 230], [250, 180]]) {
+        assert(pink(pixel(x, y)), 'Missing or incorrectly blended annotation at ' + [x, y]);
+      }
+      assert(background(pixel(250, 280)), 'Rectangle filled its interior');
+      assert(document.querySelectorAll('input[aria-label^="Layer name:"]').length === 2, 'Shape added a layer');
+      await click('Undo');
+      const undone = (await exportedCanvas()).getContext('2d');
+      assert(background(undone.getImageData(40, 230, 1, 1).data) && pink(undone.getImageData(300, 125, 1, 1).data),
+        'Undo did not remove exactly one shape');
+      await click('Redo');
+      assert(different(output, await exportedCanvas()) === 0, 'Redo did not restore the shapes');
     });
     await check('Reset cancels an in-flight brush stroke', async () => {
       await click('Brush');

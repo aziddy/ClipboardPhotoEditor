@@ -15,7 +15,11 @@ Drawing appears through a bounded live preview while original-resolution strokes
 
 New documents start with a brush size of 0.5% of the image's longest edge, rounded to whole pixels with an 8px minimum (for example, 20px for a 4000px image). Adjust the size with the slider; your choice stays in place while editing and adding layers.
 
+Choose **Arrow** (`8`), **Line** (`9`), or **Rectangle** (`0`) to annotate the active image or blank layer. Drag from the arrow's tail to its tip, between line endpoints, or between opposite corners of a rectangle. Release to paint the preview as one undo step. Press **Escape** during a drag to cancel. The tools share the brush color and thickness. For annotations you can move or hide separately from the photo, add a blank layer before drawing.
+
 Choose **Text** (shortcut **T**) after importing an image. Type in the sidebar for centered text, or click the image to place and edit it there. Both editors share the same content and font, size, color, bold, italic, and alignment controls. Enter adds a line; **⌘/Ctrl+Enter** finishes and **Escape** cancels. Each completed edit is one undo step. Select a text layer or double-click it with Move to edit it again.
+
+Enable **Background** in Text options to put a rounded box behind the label. Its initial black or white fill contrasts with your current lettering. The two colors can be changed independently, and the box grows with the text.
 
 Text stays editable through moving, scaling, rotating, resizing, and cropping, and renders at the output resolution in PNG/JPEG exports. Cropping clips text to the document without removing its content. Use **Convert to image layer** before brushing or erasing text, or draw on a separate blank layer. Conversion can be undone. Text supports system sans-serif, serif, and monospace fonts, explicit line breaks, and up to 10,000 characters within a 12,000-pixel layout; it does not wrap lines automatically.
 
@@ -89,7 +93,7 @@ Open `http://localhost:4176/?textcheck` for text editing, undo/cancel, duplicate
 
 1. Paste, drop, or import an image to create the document.
 2. Import more images to add them as layers.
-3. Pick a tool from the strip on the left: move, crop, resize, brush, eraser, text, or pan. The options bar above the canvas shows the selected tool's settings and its Apply/Reset actions.
+3. Pick a tool from the strip on the left: move, crop, resize, brush, eraser, text, pan, arrow, line, or rectangle. The options bar above the canvas shows the selected tool's settings and its Apply/Reset actions.
 4. Use the Layers panel to select, reorder, duplicate, hide, delete, or rename layers. Its **Opacity** slider fades the selected layer. Cmd/Ctrl/Shift-click rows, or tick their checkboxes, to move several layers together.
 5. Copy the composed image to your clipboard, or download it as PNG/JPEG from the Export panel or the **File** menu.
 

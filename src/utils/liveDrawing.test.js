@@ -24,7 +24,7 @@ beforeEach(() => {
     if (!contexts.has(this)) {
       const operations = [];
       const ctx = { operations, globalAlpha: 1, globalCompositeOperation: 'source-over' };
-      ['save', 'restore', 'setTransform', 'beginPath', 'rect', 'clip', 'moveTo', 'lineTo', 'clearRect']
+      ['save', 'restore', 'setTransform', 'beginPath', 'rect', 'roundRect', 'clip', 'moveTo', 'lineTo', 'clearRect']
         .forEach((name) => { ctx[name] = jest.fn((...args) => operations.push([name, ...args])); });
       ctx.stroke = jest.fn(() => operations.push(['stroke', ctx.globalAlpha, ctx.globalCompositeOperation]));
       ctx.drawImage = jest.fn((...args) => operations.push(['drawImage', ctx.globalAlpha, ...args]));
@@ -78,13 +78,85 @@ const fixture = (overrides = {}) => {
   const canvas = document.createElement('canvas'); canvas.width = 600; canvas.height = 480;
   const options = () => ({ doc, activeLayerId: 'layer', width: canvas.width, height: canvas.height,
     view: [1, 0, 0, 1, 0, 0], key: doc.layers[0].rasterId, canvas });
-  const begin = (point = { x: 100, y: 100 }, erase = false) => controller.begin({
-    layerId: 'layer', point, size: 12, color: '#ff0000', erase, pointerId: 1,
+  const begin = (point = { x: 100, y: 100 }, erase = false, shape) => controller.begin({
+    layerId: 'layer', point, size: 12, color: '#ff0000', erase, pointerId: 1, shape,
   });
   return { controller, client, calls, canvas, options, begin, bitmapSets,
     onCommit, onStateChange, onError, onInvalidate, getDoc: () => doc,
     setDoc: (nextDoc) => { doc = nextDoc; } };
 };
+
+test('shape previews replace each other without changing the active plane or starting native work', async () => {
+  const setup = fixture();
+  const { controller, canvas } = setup;
+  await controller.prepare(setup.options());
+  const editable = [...contexts.keys()].find((entry) => entry !== canvas);
+  const initialBytes = controller.state().previewBytes;
+  setup.begin(undefined, false, 'rectangle');
+  controller.move([{ x: 220, y: 150 }]); paintFrame();
+  controller.move([{ x: 180, y: 160 }, { x: 300, y: 200 }]); paintFrame();
+  expect(controller.state()).toMatchObject({ pending: false, drawing: true, journalBytes: 0 });
+  const draft = [...contexts.keys()].find((entry) => entry !== canvas && entry !== editable);
+  expect(contexts.get(draft).clearRect).toHaveBeenCalledTimes(2);
+  expect(contexts.get(draft).roundRect).toHaveBeenLastCalledWith(100, 100, 200, 100, 12);
+  expect(contexts.get(draft).operations).toContainEqual(['rect', 0, 0, 1200, 960]);
+  const draws = contexts.get(canvas).operations.filter(([type]) => type === 'drawImage').slice(-3);
+  expect(draws.map((entry) => entry[2])).toEqual([setup.bitmapSets[0][0], draft, setup.bitmapSets[0][2]]);
+  expect(draws[1][1]).toBe(0.5);
+  expect(contexts.get(editable).stroke).not.toHaveBeenCalled();
+  expect(setup.calls.map((call) => call.method)).toEqual(['prepareDrawing']);
+
+  controller.cancelShape(); paintFrame();
+  expect(draft.width).toBe(1);
+  expect(controller.state().previewBytes).toBe(initialBytes);
+  expect(contexts.get(canvas).drawImage.mock.calls.slice(-2)[0][0]).toBe(editable);
+  expect(controller.hasWork()).toBe(false);
+  expect(setup.onCommit).not.toHaveBeenCalled();
+  controller.dispose();
+});
+
+test('releasing a shape queues only its final endpoints behind earlier strokes, one commit each', async () => {
+  const first = deferred(); let count = 0;
+  const setup = fixture({ finishStroke: () => ++count === 1 ? first.promise : { rasterId: 'edit-' + count } });
+  const { controller } = setup;
+  await controller.prepare(setup.options());
+  setup.begin(); controller.end();
+  setup.begin({ x: 120, y: 180 }, false, 'arrow');
+  for (let i = 0; i < 100; i += 1) controller.move([{ x: i, y: 100 }]);
+  controller.move([{ x: 234, y: 222 }]); controller.end();
+  setup.begin(undefined, false, 'line');
+  controller.move([{ x: 10, y: 90 }]); controller.end();
+  paintFrame();
+  expect(controller.state()).toMatchObject({ queuedStrokes: 3, journalBytes: 80 });
+  const flushed = controller.flush();
+  first.resolve({ rasterId: 'edit-1' });
+  await drain(controller); await flushed;
+  const starts = setup.calls.filter(({ method }) => method === 'beginStroke').map(({ args }) => args);
+  expect(starts.map(({ layer }) => layer.rasterId)).toEqual(['original', 'edit-1', 'edit-2']);
+  expect(starts[1]).toMatchObject({ point: { x: 120, y: 180 }, size: 12, color: '#ff0000',
+    shape: { type: 'arrow', end: { x: 234, y: 222 }, width: 600, height: 480 } });
+  expect(starts[2].shape.type).toBe('line');
+  expect(setup.calls.some(({ method }) => method === 'strokePoints')).toBe(false);
+  expect(setup.onCommit).toHaveBeenCalledTimes(3);
+  expect(controller.state().journalBytes).toBe(0);
+  controller.dispose();
+});
+
+test('clicks, collapsed rectangles and interrupted shape drags leave no history or ink', async () => {
+  const setup = fixture();
+  const { controller } = setup;
+  await controller.prepare(setup.options());
+  setup.begin(undefined, false, 'arrow'); controller.end();
+  setup.begin(undefined, false, 'rectangle');
+  controller.move([{ x: 100, y: 320 }]); controller.end();
+  setup.begin(undefined, false, 'line');
+  controller.move([{ x: 280, y: 320 }]); await controller.flush();
+  paintFrame();
+  expect(setup.calls.map(({ method }) => method)).toEqual(['prepareDrawing']);
+  expect(setup.onCommit).not.toHaveBeenCalled();
+  expect(controller.state()).toMatchObject({ drawing: false, pending: false, journalBytes: 0 });
+  controller.dispose();
+});
 
 test('drawing reaches the next animation frame while native writes are still blocked', async () => {
   const nativeBegin = deferred();

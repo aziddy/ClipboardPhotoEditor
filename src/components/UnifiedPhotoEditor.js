@@ -33,6 +33,7 @@ import {
   Aperture,
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   Brush,
   Check,
   Copy,
@@ -50,9 +51,11 @@ import {
   Moon,
   MousePointer2,
   Plus,
+  RectangleHorizontal,
   Redo2,
   RotateCcw,
   ScanText,
+  Slash,
   Sun,
   Trash2,
   Type,
@@ -66,6 +69,7 @@ import {
 import { useImageExportControls } from '../utils/useImageExportControls';
 import { createRasterClient } from '../utils/rasterClient';
 import { createLiveDrawing } from '../utils/liveDrawing';
+import { isShape, SHAPES } from '../utils/drawingShapes';
 import { importRasterBlob } from '../utils/rasterImport';
 import { getEditorViewport } from '../utils/editorViewport';
 import { useBrowserOcr } from '../utils/useBrowserOcr';
@@ -125,6 +129,7 @@ const VIEW_ZOOM_STEP = 25;
 const VIEW_ZOOM_DEFAULT = 100;
 
 const TOOLS = {
+  ...SHAPES,
   MOVE: 'move',
   BRUSH: 'brush',
   ERASER: 'eraser',
@@ -143,11 +148,22 @@ const TOOLBAR_TOOLS = [
   { tool: TOOLS.ERASER, icon: Eraser, label: 'Eraser' },
   { tool: TOOLS.TEXT, icon: Type, label: 'Text' },
   { tool: TOOLS.PAN, icon: Hand, label: 'Pan' },
+  { tool: TOOLS.ARROW, icon: ArrowUpRight, label: 'Arrow' },
+  { tool: TOOLS.LINE, icon: Slash, label: 'Line' },
+  { tool: TOOLS.RECTANGLE, icon: RectangleHorizontal, label: 'Rectangle' },
 ];
 
-// Number keys follow the toolbar order top to bottom.
+const isDrawingTool = (tool) => tool === TOOLS.BRUSH || tool === TOOLS.ERASER || isShape(tool);
+
+const SHAPE_HINTS = {
+  [TOOLS.ARROW]: 'Drag from the tail to where the arrow should point.',
+  [TOOLS.LINE]: 'Drag between the two ends of the line.',
+  [TOOLS.RECTANGLE]: 'Drag from one corner to the opposite corner.',
+};
+
+// Number keys follow the toolbar order top to bottom, ending with 0.
 const TOOL_SHORTCUTS = {
-  ...Object.fromEntries(TOOLBAR_TOOLS.map(({ tool }, index) => [index + 1, tool])),
+  ...Object.fromEntries(TOOLBAR_TOOLS.map(({ tool }, index) => [(index + 1) % 10, tool])),
   m: TOOLS.MOVE,
   h: TOOLS.PAN,
   b: TOOLS.BRUSH,
@@ -156,9 +172,9 @@ const TOOL_SHORTCUTS = {
   r: TOOLS.RESIZE,
 };
 
-// Letter shortcuts per tool for toolbar tooltips; number keys are left out.
+// Advertise the number for shape tools, which have no letter shortcut.
 const TOOL_SHORTCUT_KEYS = Object.entries(TOOL_SHORTCUTS)
-  .filter(([key]) => !/\d/.test(key))
+  .filter(([key, tool]) => !/\d/.test(key) || isShape(tool))
   .reduce((keysByTool, [key, tool]) => ({
     ...keysByTool, [tool]: [...(keysByTool[tool] || []), key.toUpperCase()],
   }), {});
@@ -1075,8 +1091,14 @@ function UnifiedPhotoEditor() {
     dispatch({ type: 'redo' });
   }), [resetTransformDraft, runAfterDrawing]);
 
+  const cancelShape = useCallback(() => {
+    if (!interactionRef.current?.shape) return;
+    interactionRef.current = null;
+    liveDrawingRef.current.cancelShape();
+  }, []);
+
   const chooseTool = useCallback((nextTool) => {
-    const isDrawingTool = (tool) => tool === TOOLS.BRUSH || tool === TOOLS.ERASER;
+    cancelShape();
     if (nextTool === TOOLS.TEXT) {
       cancelOcr(); clearOcr();
       const layer = getActiveLayer(docRef.current);
@@ -1084,7 +1106,7 @@ function UnifiedPhotoEditor() {
       return;
     }
     if (isDrawingTool(nextTool) && isTextLayer(getActiveLayer(docRef.current))) {
-      toast({ title: 'Text is still editable', description: 'Convert it to an image layer to brush or erase it, or add a blank layer for drawing.', status: 'info', duration: 4000 });
+      toast({ title: 'Text is still editable', description: 'Convert it to an image layer to draw or erase, or add a blank layer for drawing.', status: 'info', duration: 4000 });
       return;
     }
     if (isDrawingTool(nextTool) && hasDocument(docRef.current) && !getActiveLayer(docRef.current)) {
@@ -1097,7 +1119,7 @@ function UnifiedPhotoEditor() {
     } else {
       runAfterDrawing(() => setActiveTool(nextTool));
     }
-  }, [activeTool, cancelOcr, clearOcr, runAfterDrawing, startText, toast]);
+  }, [activeTool, cancelOcr, cancelShape, clearOcr, runAfterDrawing, startText, toast]);
 
   const renderDisplay = useCallback((renderDoc = doc) => {
     const canvas = displayCanvasRef.current;
@@ -1115,7 +1137,7 @@ function UnifiedPhotoEditor() {
     const generation = ++queue.generation;
     const epoch = editorEpochRef.current;
     const drawingLayer = getActiveLayer(renderDoc);
-    if ((activeTool === TOOLS.BRUSH || activeTool === TOOLS.ERASER) && drawingLayer && !isTextLayer(drawingLayer) && !isSpacePanning && !busyRef.current) {
+    if (isDrawingTool(activeTool) && drawingLayer && !isTextLayer(drawingLayer) && !isSpacePanning && !busyRef.current) {
       queue.latest = null;
       liveDrawingRef.current.prepare({ doc: renderDoc, activeLayerId: renderDoc.activeLayerId,
         width: view.pixelWidth, height: view.pixelHeight, view: matrix,
@@ -1164,6 +1186,12 @@ function UnifiedPhotoEditor() {
       if (isEditableShortcutTarget(event.target)) return;
       const key = event.key.toLowerCase();
 
+      if (key === 'escape' && interactionRef.current?.shape) {
+        event.preventDefault();
+        cancelShape();
+        return;
+      }
+
       if (event.metaKey && key === 'z') {
         event.preventDefault();
 
@@ -1187,7 +1215,7 @@ function UnifiedPhotoEditor() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [chooseTool, redoDocument, undoDocument]);
+  }, [cancelShape, chooseTool, redoDocument, undoDocument]);
 
   // Flash the tooltip only once a shortcut's switch actually lands; chooseTool
   // can reject a switch or defer it until a pending stroke commits.
@@ -1225,6 +1253,7 @@ function UnifiedPhotoEditor() {
 
     const handleWindowBlur = () => {
       spaceHeldRef.current = false;
+      cancelShape();
       if (interactionRef.current?.type === 'stroke' || liveDrawingRef.current?.state().paused) {
         interactionRef.current = null;
         liveDrawingRef.current?.end();
@@ -1240,7 +1269,7 @@ function UnifiedPhotoEditor() {
       window.removeEventListener('keyup', handleSpaceKeyUp);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [runAfterDrawing]);
+  }, [cancelShape, runAfterDrawing]);
 
   useEffect(() => {
     const documentExists = documentWidth > 0 && documentHeight > 0 && documentLayerCount > 0;
@@ -1403,14 +1432,13 @@ function UnifiedPhotoEditor() {
     return applyChanges();
   }, [commitDocument, runAfterDrawing, setDocumentTransient]);
 
-  const commitLayerName = useCallback((layerId) => {
+  // Name edits and keyboard slider changes preview their value before the
+  // gesture ends. Only save a step if that field still differs from history.
+  const commitLayerField = useCallback((layerId, field) => {
     const layer = docRef.current.layers.find((candidate) => candidate.id === layerId);
     const savedLayer = history[historyIndex]?.layers.find((candidate) => candidate.id === layerId);
-    if (!layer || layer.name === savedLayer?.name) return;
-
-    // A canvas click blurs the name before starting its stroke. Preserve the
-    // prepared drawing preview while committing this metadata-only change.
-    updateLayerMeta(layerId, { name: layer.name });
+    if (!layer || layer[field] === savedLayer?.[field]) return;
+    updateLayerMeta(layerId, { [field]: layer[field] });
   }, [history, historyIndex, updateLayerMeta]);
 
   const addBlankLayer = useCallback(() => runPixelOperation('Could not add layer', async (client, isCurrent) => {
@@ -1498,9 +1526,10 @@ function UnifiedPhotoEditor() {
     if (isTextLayer(layer)) return;
     if (!layer || !point || point.x < 0 || point.y < 0 || point.x > currentDoc.width || point.y > currentDoc.height) return;
     if (!layer.visible) { toast({ title: 'Layer hidden', description: 'Make the active layer visible before drawing on it.', status: 'info' }); return; }
-    if (liveDrawingRef.current.begin({ layerId: layer.id, point, size: brushSize, color: brushColor,
+    const shape = isShape(activeTool) ? activeTool : null;
+    if (liveDrawingRef.current.begin({ layerId: layer.id, point, size: brushSize, color: brushColor, shape,
       erase: activeTool === TOOLS.ERASER, pointerId: event.pointerId })) {
-      interactionRef.current = { type: 'stroke', pointerId: event.pointerId };
+      interactionRef.current = { type: 'stroke', pointerId: event.pointerId, shape };
       cancelOcr(); clearOcr();
     }
   }, [activeTool, brushColor, brushSize, cancelOcr, clearOcr, getCanvasPoint, toast]);
@@ -1508,7 +1537,7 @@ function UnifiedPhotoEditor() {
   const continueStroke = useCallback((event) => {
     const stroke = interactionRef.current;
     if (!stroke || stroke.type !== 'stroke' || stroke.pointerId !== event.pointerId) return;
-    const coalesced = event.nativeEvent?.getCoalescedEvents?.();
+    const coalesced = !stroke.shape && event.nativeEvent?.getCoalescedEvents?.();
     const events = coalesced?.length ? coalesced : [event];
     liveDrawingRef.current.move(events.map((sample) => getCanvasPoint(sample)).filter(Boolean));
   }, [getCanvasPoint]);
@@ -1796,7 +1825,7 @@ function UnifiedPhotoEditor() {
       return;
     }
 
-    if (activeTool === TOOLS.BRUSH || activeTool === TOOLS.ERASER) {
+    if (isDrawingTool(activeTool)) {
       startStroke(event);
       return;
     }
@@ -1855,6 +1884,10 @@ function UnifiedPhotoEditor() {
     event.preventDefault();
 
     if (interaction.type === 'stroke') {
+      if (interaction.shape && event.type === 'pointercancel') {
+        cancelShape();
+        return;
+      }
       if (event.type !== 'pointercancel') continueStroke(event);
       finishStroke();
       return;
@@ -1873,7 +1906,7 @@ function UnifiedPhotoEditor() {
     if (interaction.type === 'pan') {
       finishPanInteraction();
     }
-  }, [continueStroke, finishCropInteraction, finishMoveInteraction, finishPanInteraction, finishStroke]);
+  }, [cancelShape, continueStroke, finishCropInteraction, finishMoveInteraction, finishPanInteraction, finishStroke]);
 
   const applyCrop = useCallback(() => runPixelOperation('Could not crop image', async (client, isCurrent) => {
     const currentDoc = docRef.current;
@@ -2305,7 +2338,7 @@ function UnifiedPhotoEditor() {
   const toolCursor = useMemo(() => {
     if (isViewDragging) return 'grabbing';
     if (isViewPanning) return 'grab';
-    if (activeTool === TOOLS.BRUSH || activeTool === TOOLS.ERASER) return 'crosshair';
+    if (isDrawingTool(activeTool)) return 'crosshair';
     if (activeTool === TOOLS.CROP) return 'crosshair';
     if (activeTool === TOOLS.TEXT) return 'text';
     if (activeTool === TOOLS.MOVE) return 'move';
@@ -2404,21 +2437,23 @@ function UnifiedPhotoEditor() {
   let toolHint = null;
   if (!docReady) {
     toolOptions = <OptionsLabel>Paste, drop, or import an image to start.</OptionsLabel>;
-  } else if (activeTool === TOOLS.BRUSH || activeTool === TOOLS.ERASER) {
+  } else if (isDrawingTool(activeTool)) {
+    const drawingShape = isShape(activeTool);
+    if (drawingShape) toolHint = SHAPE_HINTS[activeTool] + ' Press Escape to cancel.';
     toolOptions = (
       <>
-        {activeTool === TOOLS.BRUSH && (
+        {activeTool !== TOOLS.ERASER && (
           <>
             <HStack spacing={2} flexShrink={0}>
               <OptionsLabel>Color</OptionsLabel>
-              <ColorSwatchInput aria-label="Brush color" value={brushColor} onChange={(event) => setBrushColor(event.target.value)} />
+              <ColorSwatchInput aria-label={drawingShape ? 'Drawing color' : 'Brush color'} value={brushColor} onChange={(event) => setBrushColor(event.target.value)} />
             </HStack>
             <OptionsDivider />
           </>
         )}
         <HStack spacing={3} flexShrink={0}>
-          <OptionsLabel>Size</OptionsLabel>
-          <Slider aria-label="Brush size" value={brushSize} min={1} max={MAX_BRUSH_SIZE} onChange={setBrushSize} w="160px">
+          <OptionsLabel>{drawingShape ? 'Thickness' : 'Size'}</OptionsLabel>
+          <Slider aria-label={drawingShape ? 'Thickness' : 'Brush size'} value={brushSize} min={1} max={MAX_BRUSH_SIZE} onChange={setBrushSize} w={{ base: '96px', sm: '160px' }}>
             <SliderTrack><SliderFilledTrack /></SliderTrack>
             <SliderThumb />
           </Slider>
@@ -2739,8 +2774,8 @@ function UnifiedPhotoEditor() {
           aria-label="Tools"
           direction={{ base: 'row', lg: 'column' }}
           align="center"
-          gap={1}
-          p={1.5}
+          gap={{ base: 0, sm: 1 }}
+          p={{ base: 1, sm: 1.5 }}
           bg="chrome.bar"
           borderRightWidth={{ base: 0, lg: '1px' }}
           borderBottomWidth={{ base: '1px', lg: 0 }}
@@ -2854,6 +2889,9 @@ function UnifiedPhotoEditor() {
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
                   onPointerCancel={handlePointerUp}
+                  onLostPointerCapture={(event) => {
+                    if (interactionRef.current?.pointerId === event.pointerId) cancelShape();
+                  }}
                   onDoubleClick={handleCanvasDoubleClick}
                   style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', cursor: toolCursor, touchAction: 'none', outline: 'none' }}
                 />
@@ -2998,7 +3036,7 @@ function UnifiedPhotoEditor() {
                   <VStack align="stretch" spacing={2}>
                     <Button variant="subtle" onClick={() => startText(activeLayer.id)}>Edit text</Button>
                     <Button variant="subtle" onClick={convertText}>Convert to image layer</Button>
-                    <Text fontSize="xs" color="text.muted">Convert to brush or erase this text, or draw on a separate blank layer.</Text>
+                    <Text fontSize="xs" color="text.muted">Convert to draw on or erase this text, or draw on a separate blank layer.</Text>
                   </VStack>
                 )}
               </VStack>
@@ -3029,6 +3067,7 @@ function UnifiedPhotoEditor() {
                   <OptionsLabel>Opacity</OptionsLabel>
                   <Slider
                     aria-label="Layer opacity"
+                    onKeyUp={() => activeLayer && commitLayerField(activeLayer.id, 'opacity')}
                     value={activeLayer?.opacity ?? 100}
                     min={0}
                     max={100}
@@ -3101,7 +3140,7 @@ function UnifiedPhotoEditor() {
                           fontWeight={isActive ? 'semibold' : 'normal'}
                           _focus={{ bg: 'field.bg', boxShadow: '0 0 0 1px var(--chakra-colors-accent-default)' }}
                           onChange={(event) => updateLayerMeta(layer.id, { name: event.target.value }, false)}
-                          onBlur={() => commitLayerName(layer.id)}
+                          onBlur={() => commitLayerField(layer.id, 'name')}
                           onKeyDown={(event) => {
                             if (event.key === 'Enter') event.currentTarget.blur();
                           }}

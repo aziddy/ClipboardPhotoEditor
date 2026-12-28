@@ -2,6 +2,7 @@ import {
   MAX_DIMENSION, createLayerId, invertTransform, multiplyTransforms, transformPoint,
 } from './editorLayers';
 import { drawTextLayer, isTextLayer } from './textLayers';
+import { drawShape, hasShapeExtent, isShape, shapeGeometry } from './drawingShapes';
 import {
   RasterCache, TILE_SIZE, RASTER_MEMORY_LIMIT, RASTER_DIRTY_LIMIT,
   RASTER_SCRATCH_RESERVE, storageFull,
@@ -26,6 +27,38 @@ const pointBounds = (points) => {
   const x = Math.min(...xs);
   const y = Math.min(...ys);
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+};
+
+// A diagonal's bounding box can span the entire image. Project each candidate
+// tile onto the segment normal to skip tiles outside the stroke's narrow band.
+const tileNearSegment = (x, y, transform, from, to, padding) => {
+  const nx = from.y - to.y;
+  const ny = to.x - from.x;
+  const [a, b, c, d] = transform;
+  const center = transformPoint(transform, { x: (x + 0.5) * TILE_SIZE, y: (y + 0.5) * TILE_SIZE });
+  const reach = (Math.abs(nx * a + ny * b) + Math.abs(nx * c + ny * d)) * TILE_SIZE / 2;
+  return Math.abs(nx * (center.x - from.x) + ny * (center.y - from.y)) <= reach + padding * Math.hypot(nx, ny);
+};
+
+// A translucent label must fade as one layer. Draw the lettering and its box
+// together at output resolution, using at most one temporary tile at a time.
+const drawTranslucentLabel = (ctx, layer, matrix, width, height) => {
+  const bounds = pointBounds(rectPoints(layer.sourceBounds).map((point) => transformPoint(matrix, point)));
+  const left = Math.max(0, Math.floor(bounds.x));
+  const top = Math.max(0, Math.floor(bounds.y));
+  const right = Math.min(width, Math.ceil(bounds.x + bounds.width));
+  const bottom = Math.min(height, Math.ceil(bounds.y + bounds.height));
+  for (let y = top; y < bottom; y += TILE_SIZE) {
+    for (let x = left; x < right; x += TILE_SIZE) {
+      const tile = surface(Math.min(TILE_SIZE, right - x), Math.min(TILE_SIZE, bottom - y));
+      try {
+        const local = tile.getContext('2d');
+        local.setTransform(...multiplyTransforms([1, 0, 0, 1, -x, -y], matrix));
+        drawTextLayer(local, layer);
+        ctx.drawImage(tile, x, y);
+      } finally { releaseCanvas(tile); }
+    }
+  }
 };
 
 export const alphaBounds = (data, width, height) => {
@@ -495,7 +528,7 @@ export class RasterEngine {
     return stroke;
   }
 
-  async beginStroke({ layer, point, size, color, erase, strokeId, sequence = 0 }) {
+  async beginStroke({ layer, point, size, color, erase, shape, strokeId, sequence = 0 }) {
     if (isTextLayer(layer)) throw new Error('Convert text to an image layer before drawing on it.');
     if (this.stroke) throw new Error('Finish the current stroke first.');
     if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error('The stroke sequence is invalid.');
@@ -507,7 +540,15 @@ export class RasterEngine {
       dirty: new Map(), changed: new Set(), regions: new Map(),
     };
     try {
-      await this.applyStrokePointBatch([{ x: point.x + 0.01, y: point.y + 0.01 }]);
+      if (shape) {
+        if (!isShape(shape.type) || !hasShapeExtent(shape.type, point, shape.end)) {
+          throw new Error('Invalid drawing shape.');
+        }
+        const geometry = shapeGeometry(shape.type, point, shape.end, size);
+        await this.applyStrokeSegments(geometry.segments, { geometry, width: shape.width, height: shape.height });
+      } else {
+        await this.applyStrokePointBatch([{ x: point.x + 0.01, y: point.y + 0.01 }]);
+      }
       return this.describe(version);
     }
     catch (error) { await this.abortStroke(); throw error; }
@@ -533,19 +574,31 @@ export class RasterEngine {
 
   async applyStrokePointBatch(points) {
     const stroke = this.stroke;
+    let previous = stroke.lastPoint;
+    const segments = [];
+    for (const point of points) {
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Stroke coordinates are invalid.');
+      segments.push([previous, point]);
+      previous = point;
+    }
+    await this.applyStrokeSegments(segments);
+    stroke.lastPoint = previous;
+  }
+
+  async applyStrokeSegments(segments, shape) {
+    const stroke = this.stroke;
     const { version, size, transform } = stroke;
     const inverse = invertTransform(transform);
     const tiles = new Map();
-    let previous = stroke.lastPoint;
-    for (const point of points) {
-      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Stroke coordinates are invalid.');
-      const padding = size / 2 + 2;
+    const padding = size / 2 + 2 + (shape?.geometry.rect?.radius || 0);
+    for (const [previous, point] of segments) {
       const bounds = pointBounds(rectPoints({
         x: Math.min(previous.x, point.x) - padding, y: Math.min(previous.y, point.y) - padding,
         width: Math.abs(previous.x - point.x) + padding * 2, height: Math.abs(previous.y - point.y) + padding * 2,
       }).map((p) => transformPoint(inverse, p)));
       for (let y = Math.max(0, Math.floor(bounds.y / TILE_SIZE)); y <= Math.min(Math.ceil(version.height / TILE_SIZE) - 1, Math.floor((bounds.y + bounds.height) / TILE_SIZE)); y += 1) {
         for (let x = Math.max(0, Math.floor(bounds.x / TILE_SIZE)); x <= Math.min(Math.ceil(version.width / TILE_SIZE) - 1, Math.floor((bounds.x + bounds.width) / TILE_SIZE)); x += 1) {
+          if (shape && !tileNearSegment(x, y, transform, previous, point, padding)) continue;
           const key = tileKey(x, y);
           if (!tiles.has(key)) tiles.set(key, []);
           tiles.get(key).push([previous, point]);
@@ -559,9 +612,8 @@ export class RasterEngine {
           stroke.regions.set(key, earlier ? pointBounds([...rectPoints(earlier), ...rectPoints(region)]) : region);
         }
       }
-      previous = point;
     }
-    for (const [key, segments] of tiles) {
+    for (const [key, tileSegments] of tiles) {
       const [x, y] = coordinates(key);
       const left = x * TILE_SIZE; const top = y * TILE_SIZE;
       const canvas = await this.readRegion(version, 0, left, top, Math.min(TILE_SIZE, version.width - left), Math.min(TILE_SIZE, version.height - top));
@@ -570,13 +622,17 @@ export class RasterEngine {
         ctx.setTransform(...multiplyTransforms([1, 0, 0, 1, -left, -top], inverse));
         ctx.lineWidth = size; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = stroke.color;
         ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over';
-        segments.forEach(([from, to]) => {
-          ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
-        });
+        if (shape) {
+          ctx.beginPath(); ctx.rect(0, 0, shape.width, shape.height); ctx.clip();
+          drawShape(ctx, shape.geometry);
+        } else {
+          tileSegments.forEach(([from, to]) => {
+            ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+          });
+        }
         await this.stageTile(x, y, canvas);
       } finally { releaseCanvas(canvas); }
     }
-    stroke.lastPoint = previous;
   }
 
   async finishStroke(args = {}) {
@@ -651,10 +707,15 @@ export class RasterEngine {
   async renderLayer(ctx, layer, view, width, height, fullResolution) {
     if (!layer.visible || layer.opacity <= 0 || !layer.sourceBounds) return;
     if (isTextLayer(layer)) {
+      const matrix = multiplyTransforms(view, layer.transform);
       ctx.save();
-      ctx.setTransform(...multiplyTransforms(view, layer.transform));
       ctx.globalAlpha = Math.max(0, Math.min(1, (layer.opacity ?? 100) / 100));
-      drawTextLayer(ctx, layer);
+      if (layer.text.backgroundColor && ctx.globalAlpha < 1) {
+        drawTranslucentLabel(ctx, layer, matrix, width, height);
+      } else {
+        ctx.setTransform(...matrix);
+        drawTextLayer(ctx, layer);
+      }
       ctx.restore();
       return;
     }

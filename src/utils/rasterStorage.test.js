@@ -45,6 +45,44 @@ const beginStagedStroke = async (engine, version, args = {}) => engine.beginStro
   point: { x: 0, y: 0 }, size: 1, color: '#ffffff', ...args,
 });
 
+test('a rotated, scaled rectangle touches only edge tiles, with the same transform on each path', async () => {
+  const engine = new RasterEngine(new MemoryRasterStorage());
+  const original = engine.createVersion(2048, 2048);
+  const ctx = { setTransform: jest.fn(), beginPath: jest.fn(), rect: jest.fn(), clip: jest.fn(),
+    roundRect: jest.fn(), stroke: jest.fn() };
+  engine.readRegion = jest.fn(async () => ({ getContext: () => ctx }));
+  engine.stageTile = jest.fn();
+  engine.buildMips = jest.fn();
+  const layer = { rasterId: original.id, transform: [0, 0.5, -0.5, 0, 1024, 0] };
+  await engine.beginStroke({ layer, point: { x: 960, y: 960 }, size: 8, color: '#008800',
+    shape: { type: 'rectangle', end: { x: 64, y: 64 }, width: 1024, height: 1024 } });
+  expect(ctx.rect).toHaveBeenCalledWith(0, 0, 1024, 1024);
+  expect(ctx.roundRect).toHaveBeenCalledWith(64, 64, 896, 896, 8);
+  expect(ctx.setTransform).toHaveBeenCalledWith(0, -2, 2, 0, 0, 2048);
+  expect(ctx.stroke).toHaveBeenCalledTimes(12);
+  expect(engine.stageTile).toHaveBeenCalledTimes(12);
+  expect(engine.stroke.changed.has('1,1')).toBe(false);
+  await engine.finishStroke();
+  expect(engine.buildMips).toHaveBeenCalledTimes(1);
+});
+
+test('a long diagonal skips distant image tiles inside its bounding box', async () => {
+  const engine = new RasterEngine(new MemoryRasterStorage());
+  const original = engine.createVersion(4096, 4096);
+  const ctx = { setTransform: jest.fn(), beginPath: jest.fn(), rect: jest.fn(), clip: jest.fn(),
+    moveTo: jest.fn(), lineTo: jest.fn(), stroke: jest.fn() };
+  engine.readRegion = jest.fn(async () => ({ getContext: () => ctx }));
+  engine.stageTile = jest.fn();
+  await beginStagedStroke(engine, original, {
+    shape: { type: 'line', end: { x: 4096, y: 4096 }, width: 4096, height: 4096 },
+  });
+  expect(engine.stroke.changed.size).toBe(22);
+  expect(engine.stroke.changed.has('7,0')).toBe(false);
+  expect(engine.stroke.changed.has('7,7')).toBe(true);
+  await engine.abortStroke();
+  expect(engine.stats().rasterVersions).toBe(1);
+});
+
 test('movement reuses private pixels without writing, rebuilding previews, or collecting', async () => {
   const storage = new MemoryRasterStorage();
   const engine = new RasterEngine(storage);

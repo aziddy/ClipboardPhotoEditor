@@ -119,6 +119,50 @@ try {
     assert(difference(original, await exported()) === 0, 'Undo changed the image');
     await click('Redo'); assert(difference(before, await exported()) === 0, 'Redo changed text pixels');
   });
+  await check('Rounded multiline labels keep their text color, stay editable and survive conversion', async () => {
+    const before = await exported();
+    await click('Edit text');
+    const color = '[aria-label="Text color"]';
+    const background = '[aria-label="Text background color"]';
+    const toggle = () => [...document.querySelectorAll('label')].find((el) => el.textContent === 'Background').click();
+    assert(!document.querySelector(background), 'Background should start disabled');
+    await input(color, '#ffffff');
+    toggle(); await pause();
+    assert(document.querySelector(background).value === '#000000', 'No contrasting initial swatch');
+    await input(background, '#ff0000');
+    assert(document.querySelector(color).value === '#ffffff', 'Background changed the text color');
+    await click('Edit on image');
+    const style = getComputedStyle(inline());
+    assert(style.backgroundColor === 'rgb(255, 0, 0)' && parseFloat(style.borderRadius) > 0,
+      'Inline editor lost the rounded red background');
+    await keys('Enter', { metaKey: true });
+    const label = await exported();
+    assert(redPixels(label) > redPixels(before) * 2, 'Background missing from export');
+    await click('Edit text');
+    assert(document.querySelector(background).value === '#ff0000', 'Reopening lost the label style');
+    toggle(); await pause(); await click('Cancel');
+    assert(difference(label, await exported()) === 0, 'Cancel lost the label');
+    const slider = document.querySelector('[role=slider][aria-label="Layer opacity"]');
+    slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true, cancelable: true }));
+    await pause();
+    slider.dispatchEvent(new KeyboardEvent('keyup', { key: 'PageDown', bubbles: true }));
+    await idle();
+    const faded = await exported();
+    assert(slider.getAttribute('aria-valuenow') === '90', 'Label opacity did not change');
+    // The original image is white. All channels must fade once, including
+    // antialiased letters on top of the solid background.
+    let mismatches = 0;
+    for (let i = 0; i < label.data.length; i += 1) {
+      if (Math.abs(faded.data[i] - (label.data[i] * 0.9 + 25.5)) > 3) mismatches += 1;
+    }
+    assert(mismatches < 20, 'Label opacity applied to lettering and box separately');
+    await click('Undo');
+    assert(difference(label, await exported()) === 0, 'Undo skipped the opacity adjustment');
+    await click('Convert to image layer');
+    assert(difference(label, await exported()) < 0.25, 'Conversion changed the label');
+    await click('Undo'); await click('Undo');
+    assert(difference(before, await exported()) === 0, 'Undo did not restore plain text');
+  });
   await check('Canvas placement, movement, rotation, and zoom preserve inline editing', async () => {
     await click('Text'); await click('New text layer');
     document.querySelector('canvas').scrollIntoView({ block: 'center' });

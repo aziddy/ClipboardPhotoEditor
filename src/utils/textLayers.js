@@ -2,7 +2,17 @@ export const TEXT_FONTS = ['sans-serif', 'serif', 'monospace'];
 export const TEXT_LIMIT = 10000;
 export const DEFAULT_TEXT = {
   value: '', fontFamily: 'sans-serif', fontSize: 32, color: '#ff2b2b',
-  bold: false, italic: false, align: 'left',
+  bold: false, italic: false, align: 'left', backgroundColor: null,
+};
+
+// Choose the higher-contrast starting swatch without changing the lettering.
+export const contrastingBackground = (color) => {
+  const [red, green, blue] = [1, 3, 5].map((offset) => {
+    const channel = parseInt(color.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  return (luminance + 0.05) / 0.05 > 1.05 / (luminance + 0.05) ? '#000000' : '#ffffff';
 };
 
 export const isTextLayer = (layer) => layer?.type === 'text';
@@ -42,6 +52,12 @@ export const updateTextLayer = (layer, changes, ctx) => {
 
 export const drawTextLayer = (ctx, layer) => {
   const { text, textLayout: layout } = layer;
+  if (text.backgroundColor) {
+    ctx.fillStyle = text.backgroundColor;
+    ctx.beginPath();
+    ctx.roundRect(0, 0, layout.width, layout.height, layout.padding);
+    ctx.fill();
+  }
   ctx.font = textFont(text);
   ctx.fillStyle = text.color;
   ctx.textAlign = text.align;

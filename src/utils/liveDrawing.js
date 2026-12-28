@@ -1,10 +1,11 @@
 import { multiplyTransforms } from './editorLayers';
+import { drawShape, hasShapeExtent, shapeGeometry } from './drawingShapes';
 
 export const DRAWING_COORDINATE_LIMIT = 4 * 1024 * 1024;
 export const DRAWING_CHUNK_LIMIT = 64 * 1024;
 export const DRAWING_STROKE_LIMIT = 2048;
-// Three retained planes plus the temporary bitmap used to initialize the editable
-// plane stay within 24 MiB. The display canvas is owned by the editor.
+// Three retained planes plus either the initialization bitmap or the temporary
+// shape preview stay within 24 MiB. The display canvas is owned by the editor.
 export const DRAWING_PLANE_PIXELS = 1.5 * 1024 * 1024;
 
 const POINT_CAPACITY = (DRAWING_COORDINATE_LIMIT - DRAWING_CHUNK_LIMIT) / 16;
@@ -33,6 +34,7 @@ export const createLiveDrawing = ({
   let failedPreparationKey = null;
   let desired = null;
   let planes = null;
+  let draftCanvas = null;
   let active = null;
   let queue = [];
   let processing = false;
@@ -50,7 +52,7 @@ export const createLiveDrawing = ({
     preparing: preparing !== null,
     paused,
     journalBytes: (tail - head) * 16 + inFlightBytes,
-    previewBytes: planes ? planes.width * planes.height * 12 : 0,
+    previewBytes: planes ? planes.width * planes.height * (draftCanvas ? 16 : 12) : 0,
     queuedStrokes: queue.length,
   });
   const notify = () => {
@@ -71,7 +73,14 @@ export const createLiveDrawing = ({
     tail += 1;
     return true;
   };
+  const releaseDraft = () => {
+    if (!draftCanvas) return;
+    draftCanvas.width = 1;
+    draftCanvas.height = 1;
+    draftCanvas = null;
+  };
   const releasePlanes = () => {
+    releaseDraft();
     if (!planes) return;
     planes.below.close();
     planes.above.close();
@@ -88,24 +97,7 @@ export const createLiveDrawing = ({
       notify();
     }
   };
-  const compose = () => {
-    if (!planes) return;
-    const { canvas, width, height, below, active: editable, above, opacity } = planes;
-    const ctx = canvas.getContext('2d');
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-    ctx.drawImage(below, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
-    ctx.globalAlpha = opacity;
-    ctx.drawImage(editable, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(above, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
-    ctx.restore();
-  };
-  const paintStroke = (stroke, deadline) => {
-    const ctx = planes.active.getContext('2d');
+  const prepareStrokeContext = (ctx, stroke) => {
     const { doc, view } = planes;
     ctx.save();
     ctx.setTransform(...view);
@@ -120,6 +112,50 @@ export const createLiveDrawing = ({
     ctx.strokeStyle = stroke.color;
     ctx.lineWidth = stroke.size;
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  };
+  const compose = () => {
+    if (!planes) return;
+    const { canvas, width, height, below, above, opacity } = planes;
+    let editable = planes.active;
+    // Replace the draft each frame. Compositing it with the active pixels
+    // first preserves the layer's opacity and everything above it.
+    if (active?.shape && hasShapeExtent(active.shape, active.from, active.to)) {
+      if (!draftCanvas) {
+        draftCanvas = document.createElement('canvas');
+        draftCanvas.width = width;
+        draftCanvas.height = height;
+      }
+      const draft = draftCanvas.getContext('2d');
+      draft.clearRect(0, 0, width, height);
+      draft.drawImage(editable, 0, 0);
+      prepareStrokeContext(draft, active);
+      drawShape(draft, shapeGeometry(active.shape, active.from, active.to, active.size));
+      draft.restore();
+      editable = draftCanvas;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(below, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = opacity;
+    ctx.drawImage(editable, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(above, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+  };
+  const paintStroke = (stroke, deadline) => {
+    if (stroke.painted === stroke.end) return;
+    const ctx = planes.active.getContext('2d');
+    prepareStrokeContext(ctx, stroke);
+    if (stroke.shape) {
+      drawShape(ctx, shapeGeometry(stroke.shape, pointAt(stroke.start), pointAt(stroke.start + 1), stroke.size));
+      stroke.painted = stroke.end;
+      ctx.restore();
+      return;
+    }
     let count = 0;
     while (stroke.painted < stroke.end) {
       const point = pointAt(stroke.painted);
@@ -219,9 +255,11 @@ export const createLiveDrawing = ({
           await client.call('beginStroke', {
             layer, point: pointAt(stroke.start), size: stroke.size, color: stroke.color,
             erase: stroke.erase, strokeId: stroke.id, sequence: stroke.sequence,
+            shape: stroke.shape && { type: stroke.shape, end: pointAt(stroke.start + 1),
+              width: doc.width, height: doc.height },
           });
           if (operationEpoch !== epoch || disposed) return;
-          stroke.acknowledged = stroke.start + 1;
+          stroke.acknowledged = stroke.shape ? stroke.end : stroke.start + 1;
           reclaim();
         }
         while (stroke.acknowledged < stroke.end) {
@@ -284,7 +322,7 @@ export const createLiveDrawing = ({
       doc: options.doc, activeLayerId: options.activeLayerId, width, height, view,
     }).then((result) => {
       if (id !== preparationId || operationEpoch !== epoch || disposed) { closeBitmaps(result); return false; }
-      if (!queue.length && !samePreparation(options, desired)) { closeBitmaps(result); return false; }
+      if (!queue.length && !active && !samePreparation(options, desired)) { closeBitmaps(result); return false; }
       const editable = document.createElement('canvas');
       editable.width = width; editable.height = height;
       try { editable.getContext('2d').drawImage(result.bitmaps[1], 0, 0); }
@@ -304,8 +342,9 @@ export const createLiveDrawing = ({
     }).catch((error) => {
       if (id === preparationId && operationEpoch === epoch && !disposed) {
         releasePlanes();
-        if (!queue.length && !samePreparation(options, desired)) return false;
+        if (!queue.length && !active && !samePreparation(options, desired)) return false;
         if (!queue.length) {
+          active = null;
           desired = null; failedPreparationKey = options.key;
           onInvalidate(); onError(error, 0);
         }
@@ -331,8 +370,24 @@ export const createLiveDrawing = ({
     notify();
     pump();
   };
+  const enqueue = (options, from, to) => {
+    const start = tail;
+    append(from);
+    if (to) append(to);
+    const stroke = {
+      ...options, id: ++nextStrokeId, start, end: tail, painted: start,
+      acknowledged: start, ended: Boolean(to), started: false, nativeDone: false,
+    };
+    queue.push(stroke);
+    return stroke;
+  };
   const end = (released = true) => {
-    if (active) active.ended = true;
+    if (active?.shape) {
+      const { from, to, ...options } = active;
+      if (released && hasShapeExtent(options.shape, from, to)) enqueue(options, from, to);
+      releaseDraft();
+      schedulePaint();
+    } else if (active) active.ended = true;
     active = null;
     if (released || !paused) awaitingRelease = false;
     reclaim();
@@ -369,7 +424,7 @@ export const createLiveDrawing = ({
       if (preparing) return preparing;
       return startPreparation();
     },
-    begin({ layerId, point, size, color, erase, pointerId }) {
+    begin({ layerId, point, size, color, erase, pointerId, shape }) {
       if (disposed || paused || active || (!planes && !preparing)) return false;
       if (!queue.length && preparing && !samePreparation(preparingOptions, desired)) {
         // Idle view changes are coalesced. Once input arrives, pin that input to
@@ -383,14 +438,13 @@ export const createLiveDrawing = ({
       const layer = source?.doc.layers.find((entry) => entry.id === layerId);
       if (!layer || source.activeLayerId !== layerId || !Number.isFinite(point?.x)
         || !Number.isFinite(point?.y)) return false;
-      if (queue.length >= DRAWING_STROKE_LIMIT || !append(point)) { pause(); return false; }
-      const start = tail - 1;
-      active = {
-        id: ++nextStrokeId, layer: { ...layer, transform: [...layer.transform] },
-        size, color, erase, pointerId, start, end: tail, painted: start,
-        acknowledged: start, ended: false, started: false, nativeDone: false,
-      };
-      queue.push(active);
+      // Reserve both endpoints before accepting a drag. There is only one
+      // active pointer, so the journal can only shrink until the shape ends.
+      if (queue.length >= DRAWING_STROKE_LIMIT || tail - head + (shape ? 2 : 1) > POINT_CAPACITY) {
+        pause(); return false;
+      }
+      const options = { layer: { ...layer, transform: [...layer.transform] }, size, color, erase, pointerId, shape };
+      active = shape ? { ...options, from: point, to: point } : enqueue(options, point);
       notify();
       schedulePaint();
       pump();
@@ -398,6 +452,13 @@ export const createLiveDrawing = ({
     },
     move(points) {
       if (!active || active.ended || paused || disposed) return false;
+      if (active.shape) {
+        for (const point of points) {
+          if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) active.to = point;
+        }
+        schedulePaint();
+        return true;
+      }
       for (const point of points) {
         if (!append(point)) { pause(); schedulePaint(); return false; }
         active.end = tail;
@@ -407,6 +468,9 @@ export const createLiveDrawing = ({
       return true;
     },
     end,
+    cancelShape() {
+      if (active?.shape) end(false);
+    },
     flush() {
       end(false);
       if (!queue.length && !processing) return Promise.resolve();
