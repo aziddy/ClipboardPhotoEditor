@@ -1,7 +1,7 @@
 # ClipboardPhotoEditor
 Paste or import an image, edit it in one unified canvas, and copy or download the final composition.
 
-The editor supports image and editable text layers, drawing, erasing, cropping, resizing, layer ordering, opacity, visibility, undo, redo, clipboard export, and PNG/JPEG downloads from a single workspace.
+The editor supports image, editable text, and editable shape layers, drawing, erasing, cropping, resizing, layer ordering, opacity, visibility, undo, redo, clipboard export, and PNG/JPEG downloads from a single workspace.
 
 Added images initially fit inside the document while retaining their original pixels. Moving, scaling, rotating, and resizing the document preserve that detail. Brush and eraser edits use the layer's full resolution; cropping removes excluded pixels without downscaling the remaining image. Exports use the document's dimensions. Images can be up to 12,000 pixels on each side.
 
@@ -15,7 +15,11 @@ Drawing appears through a bounded live preview while original-resolution strokes
 
 New documents start with a brush size of 0.5% of the image's longest edge, rounded to whole pixels with an 8px minimum (for example, 20px for a 4000px image). Adjust the size with the slider; your choice stays in place while editing and adding layers.
 
-Choose **Arrow** (`8`), **Line** (`9`), or **Rectangle** (`0`) to annotate the active image or blank layer. Drag from the arrow's tail to its tip, between line endpoints, or between opposite corners of a rectangle. Release to paint the preview as one undo step. Press **Escape** during a drag to cancel. The tools share the brush color and thickness. For annotations you can move or hide separately from the photo, add a blank layer before drawing.
+Choose **Arrow** (`8`), **Line** (`9`), or **Rectangle** (`0`). Drag between endpoints or opposite corners. Each release adds a selected, editable layer above the others and keeps the tool active. Press **Escape** during a drag to cancel.
+
+With **Move**, drag a shape’s outline to move it, its square handles to adjust endpoints or corners, or the circle to rotate it. Click through an empty rectangle to select what’s underneath. Change the selected shape’s color and thickness in **Properties**. The drawing toolbar controls future shapes.
+
+To draw directly on a selected image or blank layer, enable **Paint on active layer**. To brush or erase an editable shape, choose **Convert to image layer**. Undo restores editability. Annotations already painted into an image stay part of that image.
 
 Choose **Text** (shortcut **T**) after importing an image. Type in the sidebar for centered text, or click the image to place and edit it there. Both editors share the same content and font, size, color, bold, italic, and alignment controls. Enter adds a line; **⌘/Ctrl+Enter** finishes and **Escape** cancels. Each completed edit is one undo step. Select a text layer or double-click it with Move to edit it again.
 

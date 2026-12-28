@@ -55,7 +55,9 @@ Raw tiles trade disk space for fast reads and exact pixels. Smaller preview leve
 
 Brush and eraser feedback uses three bounded viewport planes: layers below the active layer, the editable active layer at full opacity, and layers above it. Animation frames apply accepted coordinates directly to the active plane and composite its opacity once. Erasing reveals the lower layers. Source and document clipping remain in effect, including transformed layers. The planes are prepared when the view or active layer changes; input arriving during preparation is buffered.
 
-An arrow, line, or rectangle preview uses a temporary copy of the active plane. Each frame starts from the original plane, so moving the pointer replaces the preview without leaving a trail. Only the two endpoints enter the stroke queue on release. The worker draws the same path at native resolution in tiles along the outline. Cancellation discards the temporary plane without creating a raster version.
+Arrows, lines and rectangles default to editable layers. History stores endpoints, stroke style and a transform. The editor previews new shapes with SVG and draws committed paths at the requested display or export resolution. Converting a shape to an image creates tiles covering its local bounds and preserves its document placement.
+
+With **Paint on active layer** enabled, a shape preview uses a temporary copy of the active plane. Each frame starts from the original plane, so moving the pointer replaces the preview without leaving a trail. Only the two endpoints enter the stroke queue on release. The worker draws the same path at native resolution in tiles along the outline. Cancellation discards the temporary plane without creating a raster version.
 
 The optional rounded background of a text label is part of its editable style. For a translucent label the worker draws the box and letters together in output tiles before applying layer opacity once.
 

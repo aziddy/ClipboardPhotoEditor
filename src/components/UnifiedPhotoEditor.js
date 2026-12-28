@@ -69,7 +69,8 @@ import {
 import { useImageExportControls } from '../utils/useImageExportControls';
 import { createRasterClient } from '../utils/rasterClient';
 import { createLiveDrawing } from '../utils/liveDrawing';
-import { isShape, SHAPES } from '../utils/drawingShapes';
+import { ShapePreview, ShapeProperties } from './ShapeEditing';
+import { hasShapeExtent, isShape, isShapeLayer, reshapeLayer, shapeHandles, SHAPES, updateShapeLayer } from '../utils/drawingShapes';
 import { importRasterBlob } from '../utils/rasterImport';
 import { getEditorViewport } from '../utils/editorViewport';
 import { useBrowserOcr } from '../utils/useBrowserOcr';
@@ -97,6 +98,8 @@ import {
   createLayerId,
   createRasterLayer,
   multiplyTransforms,
+  invertTransform,
+  transformPoint,
   cropFromEdges,
   editorReducer,
   findLayerAtPoint,
@@ -154,6 +157,9 @@ const TOOLBAR_TOOLS = [
 ];
 
 const isDrawingTool = (tool) => tool === TOOLS.BRUSH || tool === TOOLS.ERASER || isShape(tool);
+
+const isPaintTool = (tool, paintShapes) => isDrawingTool(tool) && (!isShape(tool) || paintShapes);
+const shapeTool = (shape) => TOOLBAR_TOOLS.find(({ tool }) => tool === shape.type);
 
 const SHAPE_HINTS = {
   [TOOLS.ARROW]: 'Drag from the tail to where the arrow should point.',
@@ -319,6 +325,35 @@ const getTranslationDraft = (draft) => ({
   dx: draft?.dx ?? 0,
   dy: draft?.dy ?? 0,
 });
+
+const getShapeControls = (layer, scale) => {
+  const points = shapeHandles(layer.shape).map((p) => transformPoint(layer.transform, p));
+  const bounds = getLayerDocumentBounds(layer);
+  const gap = 24 / scale;
+  const rotate = {
+    x: bounds.x + bounds.width / 2,
+    y: bounds.y >= gap ? bounds.y - gap : bounds.y + bounds.height + gap,
+  };
+  return { points, rotate };
+};
+
+const drawShapeHandles = (ctx, layer, scale) => {
+  const { points, rotate } = getShapeControls(layer, scale);
+  const half = 5 / scale;
+  ctx.save();
+  ctx.lineWidth = 1.5 / scale;
+  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.fillStyle = '#ffffff';
+  for (const { x, y } of points) {
+    ctx.fillRect(x - half, y - half, half * 2, half * 2);
+    ctx.strokeRect(x - half, y - half, half * 2, half * 2);
+  }
+  ctx.beginPath();
+  ctx.arc(rotate.x, rotate.y, half, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+};
 
 const drawLayerBounds = (ctx, layer, draft, doc) => {
   const geometry = getTransformedGeometry(layer, draft);
@@ -536,7 +571,7 @@ const areLayerIdListsEqual = (first, second) => (
   first.length === second.length && first.every((layerId, index) => layerId === second[index])
 );
 
-const getDocumentVisualSignature = (doc) => `${doc.width}x${doc.height}|${doc.layers.map((layer) => [layer.id, textSignature(layer), ...layer.transform, layer.visible, layer.opacity].join(':')).join('|')}`;
+const getDocumentVisualSignature = (doc) => `${doc.width}x${doc.height}|${doc.layers.map((layer) => [layer.id, isShapeLayer(layer) ? JSON.stringify(layer.shape) : textSignature(layer), ...layer.transform, layer.visible, layer.opacity].join(':')).join('|')}`;
 
 const reorderLayer = (doc, draggedLayerId, targetLayerId, placement) => {
   if (!draggedLayerId || !targetLayerId || draggedLayerId === targetLayerId) return doc;
@@ -622,7 +657,7 @@ const LayerThumbnail = ({ layer, client, suspended }) => {
 
 const LayerSummary = ({ layer }) => {
   const bounds = getLayerDocumentBounds(layer);
-  const Icon = isTextLayer(layer) ? Type : ImageIcon;
+  const Icon = isShapeLayer(layer) ? shapeTool(layer.shape).icon : isTextLayer(layer) ? Type : ImageIcon;
   return (
     <VStack align="stretch" spacing={3}>
       <HStack spacing={2.5} minW={0}>
@@ -632,7 +667,7 @@ const LayerSummary = ({ layer }) => {
         <Box minW={0}>
           <Text fontSize="sm" fontWeight="semibold" noOfLines={1}>{layer.name}</Text>
           <Text fontSize="xs" color="text.muted">
-            {isTextLayer(layer) ? 'Text layer' : 'Pixel layer'}{layer.visible ? '' : ' · Hidden'} · {layer.opacity}% opacity
+            {isShapeLayer(layer) ? shapeTool(layer.shape).label + ' layer' : isTextLayer(layer) ? 'Text layer' : 'Pixel layer'}{layer.visible ? '' : ' · Hidden'} · {layer.opacity}% opacity
           </Text>
         </Box>
       </HStack>
@@ -720,7 +755,26 @@ function UnifiedPhotoEditor() {
     }).catch((error) => { if (error.name !== 'AbortError') console.error(error); });
   }, [doc, history, historyIndex]);
 
+  const [shapePreview, setShapePreview] = useState(null);
+  const [reshaped, setReshaped] = useState(null);
+  const [transformDraft, setTransformDraft] = useState(createDefaultTransformDraft());
+  const resetTransformDraft = useCallback(() => {
+    const nextDraft = createDefaultTransformDraft();
+    transformDraftRef.current = nextDraft;
+    setTransformDraft(nextDraft);
+  }, []);
+
+  const cancelShape = useCallback(() => {
+    if (!interactionRef.current?.shape) return;
+    interactionRef.current = null;
+    setShapePreview(null);
+    setReshaped(null);
+    resetTransformDraft();
+    liveDrawingRef.current.cancelShape();
+  }, [resetTransformDraft]);
+
   const runPixelOperation = useCallback((label, operation, { rethrow = false } = {}) => {
+    cancelShape();
     textEditingRef.current?.finish();
     // Keep at most one waiting import alongside the active operation. Clipboard
     // Blobs can own substantial memory even before the worker decodes them.
@@ -756,19 +810,20 @@ function UnifiedPhotoEditor() {
     });
     jobQueueRef.current = result.catch(() => {});
     return result;
-  }, [toast]);
+  }, [cancelShape, toast]);
 
   // Metadata/view actions stay synchronous when idle. If drawing is still being
   // persisted, freeze new input and apply the action to the acknowledged document.
   const runAfterDrawing = useCallback((operation, { commitText = true } = {}) => {
     if (busyRef.current) return;
+    cancelShape();
     if (commitText) textEditingRef.current?.finish();
     if (!liveDrawingRef.current?.hasWork()) {
       liveDrawingRef.current?.releasePreview();
       return operation();
     }
     return runPixelOperation('Could not complete edit', async () => operation());
-  }, [runPixelOperation]);
+  }, [cancelShape, runPixelOperation]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -785,12 +840,12 @@ function UnifiedPhotoEditor() {
   const [activeTool, setActiveTool] = useState(TOOLS.MOVE);
   const shortcutToolRef = useRef(null);
   const [flashedTool, setFlashedTool] = useState(null);
+  const [paintEnabled, setPaintEnabled] = useState(false);
   const [brushColor, setBrushColor] = useState(DEFAULT_BRUSH_COLOR);
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH_SIZE);
   const [crop, setCrop] = useState(null);
   const [aspectLocked, setAspectLocked] = useState(true);
   const [resizeDraft, setResizeDraft] = useState({ width: 0, height: 0, scale: 100 });
-  const [transformDraft, setTransformDraft] = useState(createDefaultTransformDraft());
   const [viewZoom, setViewZoom] = useState(VIEW_ZOOM_DEFAULT);
   const [viewOffset, setViewOffset] = useState(createDefaultViewOffset);
   const [isSpacePanning, setIsSpacePanning] = useState(false);
@@ -803,6 +858,7 @@ function UnifiedPhotoEditor() {
   const [openPanels, setOpenPanels] = useState({ properties: true, layers: true, ocr: true, export: true });
 
   const activeLayer = useMemo(() => getActiveLayer(doc), [doc]);
+  const paintShapes = paintEnabled && Boolean(activeLayer?.rasterId);
   const selectedLayerIdSet = useMemo(() => new Set(selectedLayerIds), [selectedLayerIds]);
   const selectedMoveLayers = useMemo(() => (
     doc.layers.filter((layer) => selectedLayerIdSet.has(layer.id))
@@ -894,16 +950,29 @@ function UnifiedPhotoEditor() {
     dispatch({ type: 'setDoc', doc: nextDoc });
   }, []);
 
+  const styleStart = useRef(null);
+  const previewShapeStyle = useCallback((changes) => {
+    const current = docRef.current;
+    const layer = getActiveLayer(current);
+    if (!isShapeLayer(layer) || busyRef.current) return;
+    if (styleStart.current?.id !== layer.id) styleStart.current = layer;
+    setDocumentTransient(updateLayer(current, layer.id, () => updateShapeLayer(layer, changes)));
+  }, [setDocumentTransient]);
+
+  const finishShapeStyle = useCallback(() => {
+    const original = styleStart.current;
+    styleStart.current = null;
+    const layer = getActiveLayer(docRef.current);
+    if (!original || !isShapeLayer(layer) || layer.id !== original.id) return;
+    if (layer.shape.size !== original.shape.size || layer.shape.color !== original.shape.color) {
+      commitDocument(docRef.current);
+    }
+  }, [commitDocument]);
+
   const updateSelectedLayerIds = useCallback((layerIds) => {
     const nextLayerIds = getUniqueLayerIds(layerIds);
     selectedLayerIdsRef.current = nextLayerIds;
     setSelectedLayerIds(nextLayerIds);
-  }, []);
-
-  const resetTransformDraft = useCallback(() => {
-    const nextDraft = createDefaultTransformDraft();
-    transformDraftRef.current = nextDraft;
-    setTransformDraft(nextDraft);
   }, []);
 
   // Leaves no layer active so the next canvas click can pick any layer.
@@ -942,13 +1011,13 @@ function UnifiedPhotoEditor() {
     setActiveTool(TOOLS.TEXT);
     textEditingRef.current.begin(layerId, point, inline);
   }), [resetTransformDraft, runAfterDrawing]);
-  const convertText = useCallback(() => runPixelOperation('Could not convert text', async (client, isCurrent) => {
+  const convertLayer = useCallback(() => runPixelOperation('Could not convert layer', async (client, isCurrent) => {
     const currentDoc = docRef.current;
     const layer = getActiveLayer(currentDoc);
-    if (!isTextLayer(layer)) return;
-    const source = await client.call('rasterizeText', { layer });
+    if (!isTextLayer(layer) && !isShapeLayer(layer)) return;
+    const source = await client.call('rasterizeLayer', { layer });
     if (!isCurrent()) return;
-    const { type, text, textLayout, ...properties } = layer;
+    const { type, text, textLayout, shape, ...properties } = layer;
     commitDocument(updateLayer(currentDoc, layer.id, () => ({ ...properties, ...source })));
     setActiveTool(TOOLS.MOVE);
   }), [commitDocument, runPixelOperation]);
@@ -1091,12 +1160,6 @@ function UnifiedPhotoEditor() {
     dispatch({ type: 'redo' });
   }), [resetTransformDraft, runAfterDrawing]);
 
-  const cancelShape = useCallback(() => {
-    if (!interactionRef.current?.shape) return;
-    interactionRef.current = null;
-    liveDrawingRef.current.cancelShape();
-  }, []);
-
   const chooseTool = useCallback((nextTool) => {
     cancelShape();
     if (nextTool === TOOLS.TEXT) {
@@ -1105,21 +1168,23 @@ function UnifiedPhotoEditor() {
       startText(isTextLayer(layer) ? layer.id : null);
       return;
     }
-    if (isDrawingTool(nextTool) && isTextLayer(getActiveLayer(docRef.current))) {
-      toast({ title: 'Text is still editable', description: 'Convert it to an image layer to draw or erase, or add a blank layer for drawing.', status: 'info', duration: 4000 });
+    const target = getActiveLayer(docRef.current);
+    if ((nextTool === TOOLS.BRUSH || nextTool === TOOLS.ERASER) && (isTextLayer(target) || isShapeLayer(target))) {
+      toast({ title: 'Layer is still editable', description: 'Convert it to an image layer to draw or erase, or add a blank layer for drawing.', status: 'info', duration: 4000 });
       return;
     }
-    if (isDrawingTool(nextTool) && hasDocument(docRef.current) && !getActiveLayer(docRef.current)) {
+    if (isShape(nextTool) && !target?.rasterId) setPaintEnabled(false);
+    if (!isShape(nextTool) && isDrawingTool(nextTool) && hasDocument(docRef.current) && !getActiveLayer(docRef.current)) {
       toast({ title: 'No layer selected', description: 'Select a layer to draw on.', status: 'info', duration: 4000 });
       return;
     }
     if (isDrawingTool(nextTool)) { cancelOcr(); clearOcr(); }
-    if (isDrawingTool(activeTool) && isDrawingTool(nextTool)) {
+    if (isPaintTool(activeTool, paintShapes) && isPaintTool(nextTool, paintShapes) && target?.rasterId) {
       setActiveTool(nextTool);
     } else {
       runAfterDrawing(() => setActiveTool(nextTool));
     }
-  }, [activeTool, cancelOcr, cancelShape, clearOcr, runAfterDrawing, startText, toast]);
+  }, [activeTool, cancelOcr, cancelShape, clearOcr, paintShapes, runAfterDrawing, startText, toast]);
 
   const renderDisplay = useCallback((renderDoc = doc) => {
     const canvas = displayCanvasRef.current;
@@ -1129,6 +1194,7 @@ function UnifiedPhotoEditor() {
     const ids = new Set(isGroupMove ? selectedMoveLayers.map((layer) => layer.id) : activeTool === TOOLS.MOVE ? [renderDoc.activeLayerId] : []);
     const drawingDoc = { ...renderDoc, layers: renderDoc.layers.map((layer) => {
       if (textEditing.session?.inline && layer.id === textEditing.session.layerId) return { ...layer, visible: false };
+      if (reshaped?.id === layer.id) return reshaped;
       return ids.has(layer.id) ? applyLayerTransform(layer, draft) : layer;
     }) };
     const view = getEditorViewport({ width: displayWidth, height: displayHeight }, viewportSize.width, viewportSize.height, viewZoom, viewOffset, window.devicePixelRatio || 1);
@@ -1137,7 +1203,7 @@ function UnifiedPhotoEditor() {
     const generation = ++queue.generation;
     const epoch = editorEpochRef.current;
     const drawingLayer = getActiveLayer(renderDoc);
-    if (isDrawingTool(activeTool) && drawingLayer && !isTextLayer(drawingLayer) && !isSpacePanning && !busyRef.current) {
+    if (isPaintTool(activeTool, paintShapes) && drawingLayer?.rasterId && !isSpacePanning && !busyRef.current) {
       queue.latest = null;
       liveDrawingRef.current.prepare({ doc: renderDoc, activeLayerId: renderDoc.activeLayerId,
         width: view.pixelWidth, height: view.pixelHeight, view: matrix,
@@ -1150,7 +1216,10 @@ function UnifiedPhotoEditor() {
     queue.latest = { drawingDoc, matrix, view, generation, epoch, client: rasterClientRef.current, drawOverlay: (ctx) => {
       ctx.save(); ctx.setTransform(...matrix);
       if (isGroupMove) drawLayerGroupBounds(ctx, selectedMoveLayers, draft, renderDoc);
-      else if (activeTool === TOOLS.MOVE && activeLayer) drawLayerBounds(ctx, activeLayer, draft, renderDoc);
+      else if (activeTool === TOOLS.MOVE && isShapeLayer(activeLayer)) {
+        const layer = getActiveLayer(drawingDoc);
+        if (layer.visible && layer.opacity > 0) drawShapeHandles(ctx, layer, view.scale);
+      } else if (activeTool === TOOLS.MOVE && activeLayer) drawLayerBounds(ctx, activeLayer, draft, renderDoc);
       ctx.restore();
     } };
     if (queue.running) return;
@@ -1176,7 +1245,7 @@ function UnifiedPhotoEditor() {
       } finally { queue.running = false; }
     };
     drain();
-  }, [activeLayer, activeTool, displayHeight, displayWidth, doc, documentVisualSignature, hasMultiLayerSelection, isSpacePanning, selectedMoveLayers, textEditing.session, toast, transformDraft, viewportSize, viewOffset, viewZoom]);
+  }, [activeLayer, activeTool, displayHeight, displayWidth, doc, documentVisualSignature, hasMultiLayerSelection, isSpacePanning, paintShapes, reshaped, selectedMoveLayers, textEditing.session, toast, transformDraft, viewportSize, viewOffset, viewZoom]);
 
   useEffect(() => { renderDisplay(); }, [displayRevision, renderDisplay]);
 
@@ -1523,8 +1592,14 @@ function UnifiedPhotoEditor() {
     const currentDoc = docRef.current;
     const layer = getActiveLayer(currentDoc);
     const point = getCanvasPoint(event, false);
-    if (isTextLayer(layer)) return;
-    if (!layer || !point || point.x < 0 || point.y < 0 || point.x > currentDoc.width || point.y > currentDoc.height) return;
+    if (!point || point.x < 0 || point.y < 0 || point.x > currentDoc.width || point.y > currentDoc.height) return;
+    if (isShape(activeTool) && !paintShapes) {
+      interactionRef.current = { type: 'newShape', pointerId: event.pointerId,
+        shape: { type: activeTool, from: point, size: brushSize, color: brushColor } };
+      cancelOcr(); clearOcr();
+      return;
+    }
+    if (!layer?.rasterId) return;
     if (!layer.visible) { toast({ title: 'Layer hidden', description: 'Make the active layer visible before drawing on it.', status: 'info' }); return; }
     const shape = isShape(activeTool) ? activeTool : null;
     if (liveDrawingRef.current.begin({ layerId: layer.id, point, size: brushSize, color: brushColor, shape,
@@ -1532,7 +1607,7 @@ function UnifiedPhotoEditor() {
       interactionRef.current = { type: 'stroke', pointerId: event.pointerId, shape };
       cancelOcr(); clearOcr();
     }
-  }, [activeTool, brushColor, brushSize, cancelOcr, clearOcr, getCanvasPoint, toast]);
+  }, [activeTool, brushColor, brushSize, cancelOcr, clearOcr, getCanvasPoint, paintShapes, toast]);
 
   const continueStroke = useCallback((event) => {
     const stroke = interactionRef.current;
@@ -1621,12 +1696,10 @@ function UnifiedPhotoEditor() {
     const canvas = displayCanvasRef.current;
     if (!point || !canvas) return;
 
-    const startDraft = transformDraftRef.current;
+    let startDraft = transformDraftRef.current;
     const rect = canvas.getBoundingClientRect();
-    const tolerance = Math.max(
-      6,
-      10 / getEditorViewport(currentDoc, rect.width, rect.height, viewZoomRef.current).scale
-    );
+    const scale = getEditorViewport(currentDoc, rect.width, rect.height, viewZoomRef.current).scale;
+    const tolerance = Math.max(6, 10 / scale);
     const selectedLayerIdSetForMove = new Set(selectedLayerIdsRef.current);
     const selectedLayersForMove = currentDoc.layers.filter((candidate) => (
       selectedLayerIdSetForMove.has(candidate.id)
@@ -1647,6 +1720,7 @@ function UnifiedPhotoEditor() {
 
       interactionRef.current = {
         type: 'move',
+        shape: selectedLayersForMove.some(isShapeLayer),
         transformMode: 'groupMove',
         selectedLayerIds: selectedLayersForMove.map((candidate) => candidate.id),
         pointerId: event.pointerId,
@@ -1657,19 +1731,35 @@ function UnifiedPhotoEditor() {
     }
 
     let layer = getActiveLayer(currentDoc);
-    const isNewSelection = !layer;
-    if (isNewSelection) {
-      layer = findLayerAtPoint(currentDoc, point);
-      if (!layer) return;
+    let rotating = false;
+    if (isShapeLayer(layer) && layer.visible && layer.opacity > 0) {
+      const displayed = applyLayerTransform(layer, startDraft);
+      const { points, rotate } = getShapeControls(displayed, scale);
+      const near = (p) => Math.hypot(point.x - p.x, point.y - p.y) * scale <= 10;
+      const index = points.findIndex(near);
+      if (index >= 0) {
+        interactionRef.current = { type: 'reshape', shape: true, pointerId: event.pointerId,
+          layer: displayed, index, startPoint: point, handle: points[index] };
+        return;
+      }
+      rotating = near(rotate);
     }
+    const picked = rotating ? layer : findLayerAtPoint(currentDoc, point, undefined, 5 / scale);
+    const isNewSelection = picked !== layer && (!layer || isShapeLayer(layer) || isShapeLayer(picked));
+    if (isNewSelection) {
+      layer = picked;
+      startDraft = createDefaultTransformDraft();
+    }
+    if (!layer) return;
 
     const startGeometry = getTransformedGeometry(layer, startDraft);
     const baseBounds = getLayerDocumentBounds(layer);
     if (!startGeometry || !baseBounds) return;
 
-    // With nothing selected (after Escape) the click selects the layer under
-    // the pointer, and the same gesture can already drag it.
-    const hit = isNewSelection ? { action: 'move' } : getTransformHit(point, startGeometry, tolerance);
+    // A single gesture can select an outline and immediately drag it.
+    const hit = isNewSelection || isShapeLayer(layer)
+      ? { action: rotating ? 'rotate' : 'move' }
+      : getTransformHit(point, startGeometry, tolerance);
     if (!hit) return;
     if (isNewSelection) {
       setDocumentTransient({ ...currentDoc, activeLayerId: layer.id });
@@ -1678,6 +1768,7 @@ function UnifiedPhotoEditor() {
 
     interactionRef.current = {
       type: 'move',
+      shape: isShapeLayer(layer),
       transformMode: hit.action,
       handle: hit.handle,
       pointerId: event.pointerId,
@@ -1847,12 +1938,47 @@ function UnifiedPhotoEditor() {
     if (layer) startText(layer.id, null, true);
   }, [activeTool, getCanvasPoint, startText]);
 
+  const updateShapeGesture = useCallback((event, interaction, finish) => {
+    const current = docRef.current;
+    const creating = interaction.type === 'newShape';
+    const point = getCanvasPoint(event, creating);
+    if (!point) return cancelShape();
+    if (finish) interactionRef.current = null;
+    if (creating) {
+      const shape = { ...interaction.shape, to: point };
+      const valid = hasShapeExtent(shape.type, shape.from, point);
+      setShapePreview(!finish && valid ? shape : null);
+      if (!finish || !valid) return;
+      const number = current.layers.filter((layer) => layer.shape?.type === shape.type).length + 1;
+      const layer = updateShapeLayer({
+        id: createLayerId(), name: `${shapeTool(shape).label} ${number}`,
+        visible: true, opacity: 100, transform: [1, 0, 0, 1, 0, 0],
+      }, shape);
+      commitDocument({ ...current, activeLayerId: layer.id, layers: [...current.layers, layer] });
+      updateSelectedLayerIds([layer.id]);
+      return;
+    }
+    const { layer, handle, startPoint, index } = interaction;
+    const moved = { x: handle.x + (point.x - startPoint.x), y: handle.y + (point.y - startPoint.y) };
+    const next = point.x === startPoint.x && point.y === startPoint.y
+      ? layer
+      : reshapeLayer(layer, index, transformPoint(invertTransform(layer.transform), moved));
+    setReshaped(finish ? null : next);
+    if (finish && next !== layer) {
+      resetTransformDraft();
+      commitDocument(updateLayer(current, layer.id, () => next));
+    }
+  }, [cancelShape, commitDocument, getCanvasPoint, resetTransformDraft, updateSelectedLayerIds]);
+
   const handlePointerMove = useCallback((event) => {
     const interaction = interactionRef.current;
     if (!interaction || interaction.pointerId !== event.pointerId) return;
 
     event.preventDefault();
 
+    if (interaction.type === 'newShape' || interaction.type === 'reshape') {
+      return updateShapeGesture(event, interaction, false);
+    }
     if (interaction.type === 'stroke') {
       continueStroke(event);
       return;
@@ -1871,7 +1997,7 @@ function UnifiedPhotoEditor() {
     if (interaction.type === 'pan') {
       continuePanInteraction(event);
     }
-  }, [continueCropInteraction, continueMoveInteraction, continuePanInteraction, continueStroke]);
+  }, [continueCropInteraction, continueMoveInteraction, continuePanInteraction, continueStroke, updateShapeGesture]);
 
   const handlePointerUp = useCallback((event) => {
     const interaction = interactionRef.current;
@@ -1883,11 +2009,11 @@ function UnifiedPhotoEditor() {
 
     event.preventDefault();
 
+    if (interaction.shape && event.type === 'pointercancel') return cancelShape();
+    if (interaction.type === 'newShape' || interaction.type === 'reshape') {
+      return updateShapeGesture(event, interaction, true);
+    }
     if (interaction.type === 'stroke') {
-      if (interaction.shape && event.type === 'pointercancel') {
-        cancelShape();
-        return;
-      }
       if (event.type !== 'pointercancel') continueStroke(event);
       finishStroke();
       return;
@@ -1899,6 +2025,7 @@ function UnifiedPhotoEditor() {
     }
 
     if (interaction.type === 'move') {
+      if (interaction.shape) continueMoveInteraction(event);
       finishMoveInteraction();
       return;
     }
@@ -1906,7 +2033,7 @@ function UnifiedPhotoEditor() {
     if (interaction.type === 'pan') {
       finishPanInteraction();
     }
-  }, [cancelShape, continueStroke, finishCropInteraction, finishMoveInteraction, finishPanInteraction, finishStroke]);
+  }, [cancelShape, continueMoveInteraction, continueStroke, finishCropInteraction, finishMoveInteraction, finishPanInteraction, finishStroke, updateShapeGesture]);
 
   const applyCrop = useCallback(() => runPixelOperation('Could not crop image', async (client, isCurrent) => {
     const currentDoc = docRef.current;
@@ -2063,7 +2190,7 @@ function UnifiedPhotoEditor() {
     if (activeTool !== TOOLS.MOVE) return undefined;
 
     const handleEscape = (event) => {
-      if (event.key !== 'Escape' || busyRef.current || isEditableShortcutTarget(event.target)) return;
+      if (event.defaultPrevented || event.key !== 'Escape' || busyRef.current || isEditableShortcutTarget(event.target)) return;
       const currentDoc = docRef.current;
       if (!hasDocument(currentDoc)) return;
       if (!currentDoc.activeLayerId && selectedLayerIdsRef.current.length === 0) return;
@@ -2079,6 +2206,9 @@ function UnifiedPhotoEditor() {
   const resetEditor = useCallback(() => {
     textEditingRef.current?.cancel();
     editorEpochRef.current += 1;
+    setPaintEnabled(false);
+    setShapePreview(null);
+    setReshaped(null);
     liveDrawingRef.current.reset();
     if (displayCanvasRef.current) {
       displayCanvasRef.current.width = 1;
@@ -2149,6 +2279,7 @@ function UnifiedPhotoEditor() {
       updateSelectedLayerIds([layerId]);
     }
     const layer = docRef.current.layers.find((candidate) => candidate.id === layerId);
+    if (isShapeLayer(layer)) setActiveTool(TOOLS.MOVE);
     if (isTextLayer(layer) && editText) {
       setActiveTool(TOOLS.TEXT);
       textEditingRef.current.begin(layerId);
@@ -2413,7 +2544,7 @@ function UnifiedPhotoEditor() {
         { label: 'Bring Forward', onClick: () => moveActiveLayer('up'), isDisabled: activeLayerIndex === -1 || activeLayerIndex >= doc.layers.length - 1 },
         { label: 'Send Backward', onClick: () => moveActiveLayer('down'), isDisabled: activeLayerIndex <= 0 },
         { divider: true },
-        { label: 'Convert Text to Image', onClick: convertText, isDisabled: !activeLayerIsText },
+        { label: isShapeLayer(activeLayer) ? 'Convert Shape to Image' : 'Convert Text to Image', onClick: convertLayer, isDisabled: !activeLayerIsText && !isShapeLayer(activeLayer) },
       ],
     },
     {
@@ -2442,6 +2573,14 @@ function UnifiedPhotoEditor() {
     if (drawingShape) toolHint = SHAPE_HINTS[activeTool] + ' Press Escape to cancel.';
     toolOptions = (
       <>
+        {drawingShape && (
+          <Checkbox isChecked={paintShapes} isDisabled={!activeLayer?.rasterId} flexShrink={0}
+            onChange={(event) => {
+              const enabled = event.target.checked;
+              cancelShape();
+              runAfterDrawing(() => setPaintEnabled(enabled));
+            }}>Paint on active layer</Checkbox>
+        )}
         {activeTool !== TOOLS.ERASER && (
           <>
             <HStack spacing={2} flexShrink={0}>
@@ -2504,7 +2643,7 @@ function UnifiedPhotoEditor() {
         </Button>
       </>
     );
-    toolHint = 'Drag inside the box to move, drag handles to resize, and drag just outside the box to rotate. Press Esc to deselect.';
+    toolHint = isShapeLayer(activeLayer) ? 'Drag the outline to move, square handles to reshape, or the circle to rotate.' : 'Drag inside the box to move, drag handles to resize, and drag just outside the box to rotate. Press Esc to deselect.';
   } else if (activeTool === TOOLS.CROP) {
     toolOptions = (
       <HStack spacing={2} flexShrink={0}>
@@ -2895,6 +3034,7 @@ function UnifiedPhotoEditor() {
                   onDoubleClick={handleCanvasDoubleClick}
                   style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', cursor: toolCursor, touchAction: 'none', outline: 'none' }}
                 />
+                {shapePreview && <ShapePreview shape={shapePreview} viewport={viewport} doc={doc} />}
                 {activeTool === TOOLS.CROP && <CropOverlay doc={doc} crop={crop} viewport={viewport} />}
 
                 {textEditing.session?.inline && textEditing.layer && (
@@ -3023,7 +3163,7 @@ function UnifiedPhotoEditor() {
             {docReady && activeTool === TOOLS.TEXT && (
               <TextControls editing={textEditing} onDone={finishText} onCancel={cancelText}
                 canEdit={activeLayerIsText} onEdit={() => startText(activeLayer.id)}
-                onNew={() => startText()} onConvert={convertText} onKeyDown={handleTextKeyDown} />
+                onNew={() => startText()} onConvert={convertLayer} onKeyDown={handleTextKeyDown} />
             )}
             {docReady && activeTool !== TOOLS.TEXT && (hasMultiLayerSelection ? (
               <Text color="text.muted" fontSize="sm">{selectedMoveLayers.length} layers selected</Text>
@@ -3032,10 +3172,14 @@ function UnifiedPhotoEditor() {
             ) : (
               <VStack align="stretch" spacing={4}>
                 <LayerSummary layer={activeLayer} />
+                {isShapeLayer(activeLayer) && (
+                  <ShapeProperties shape={activeLayer.shape} maxSize={MAX_BRUSH_SIZE}
+                    onPreview={previewShapeStyle} onFinish={finishShapeStyle} onConvert={convertLayer} />
+                )}
                 {activeLayerIsText && (
                   <VStack align="stretch" spacing={2}>
                     <Button variant="subtle" onClick={() => startText(activeLayer.id)}>Edit text</Button>
-                    <Button variant="subtle" onClick={convertText}>Convert to image layer</Button>
+                    <Button variant="subtle" onClick={convertLayer}>Convert to image layer</Button>
                     <Text fontSize="xs" color="text.muted">Convert to draw on or erase this text, or draw on a separate blank layer.</Text>
                   </VStack>
                 )}
@@ -3082,6 +3226,7 @@ function UnifiedPhotoEditor() {
                 </HStack>
                 <VStack align="stretch" spacing={0.5} maxH="34vh" overflowY="auto" mx={-1}>
                   {[...doc.layers].reverse().map((layer) => {
+                    const ShapeIcon = isShapeLayer(layer) && shapeTool(layer.shape).icon;
                     const isActive = layer.id === doc.activeLayerId;
                     const isSelectedForMove = selectedLayerIdSet.has(layer.id);
                     const isDragging = layer.id === draggedLayerId;
@@ -3145,6 +3290,11 @@ function UnifiedPhotoEditor() {
                             if (event.key === 'Enter') event.currentTarget.blur();
                           }}
                         />
+                        {ShapeIcon && (
+                          <Tooltip label={shapeTool(layer.shape).label + ' layer'} hasArrow>
+                            <Flex flexShrink={0} color="text.muted"><ShapeIcon size={14} /></Flex>
+                          </Tooltip>
+                        )}
                         {isTextLayer(layer) && (
                           <Tooltip label="Text layer" hasArrow>
                             <Flex flexShrink={0} color="text.muted"><Type size={14} /></Flex>

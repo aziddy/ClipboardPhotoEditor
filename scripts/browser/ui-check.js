@@ -591,10 +591,63 @@ if (new URLSearchParams(window.location.search).get('uicheck') === 'ocr') {
     const pink = ([r, g, b]) => r > 230 && g > 125 && g < 150 && b > 130 && b < 155;
     const background = ([r, g, b]) => r === 226 && g === 232 && b === 240;
     const key = (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    await check('Editable shapes keep drawing, reshape, recolor, convert and undo independently', async () => {
+      const count = () => document.querySelectorAll('input[aria-label^="Layer name:"]').length;
+      const drag = async (from, to) => {
+        const { emit } = drawingPointer();
+        emit('pointerdown', from);
+        emit('pointermove', to);
+        emit('pointerup', to);
+        await idle();
+      };
+      await click('Line');
+      await drag({ x: 80, y: 100 }, { x: 300, y: 100 });
+      await drag({ x: 80, y: 300 }, { x: 300, y: 300 });
+      assert(count() === 3, 'Each line should create a layer');
+      await click('Move');
+      await drag({ x: 150, y: 100 }, { x: 150, y: 100 });
+      await drag({ x: 300, y: 100 }, { x: 500, y: 100 });
+      const color = document.querySelector('[aria-label="Shape color"]');
+      await setInput(color, '#0000ff');
+      color.dispatchEvent(new Event('change', { bubbles: true }));
+      await idle();
+      const blue = async () => (await exportedCanvas()).getContext('2d').getImageData(420, 100, 1, 1).data[2] === 255;
+      assert(await blue(), 'Edited endpoint or color missing in PNG');
+      await click('Convert to image layer');
+      assert(!document.querySelector('[aria-label="Shape color"]') && await blue(), 'Conversion changed the line');
+      await click('Undo');
+      assert(document.querySelector('[aria-label="Shape color"]'), 'Undo did not restore shape properties');
+      await click('Undo');
+      assert(!await blue(), 'Undo did not restore previous color');
+      await click('Undo');
+      await click('Undo');
+      await click('Undo');
+      assert(count() === 1, 'Unexpected shape history length');
+    });
+    await check('Rectangle corners, click-through, arrow handles and Escape preserve separate paths', async () => {
+      await stroke('Arrow', { x: 120, y: 240 }, { x: 350, y: 240 });
+      await stroke('Rectangle', { x: 500, y: 380 }, { x: 60, y: 100 });
+      await stroke('Move', { x: 500, y: 100 }, { x: 540, y: 60 });
+      await stroke('Move', { x: 220, y: 240 }, { x: 220, y: 240 });
+      await stroke('Move', { x: 350, y: 240 }, { x: 440, y: 240 });
+      const { emit } = drawingPointer();
+      emit('pointerdown', { x: 440, y: 240 });
+      emit('pointermove', { x: 400, y: 180 });
+      key('Escape');
+      emit('pointerup', { x: 400, y: 180 });
+      const ctx = (await exportedCanvas()).getContext('2d');
+      for (const [x, y] of [[540, 200], [200, 60], [60, 200], [200, 380], [416, 222], [416, 258]]) {
+        assert(ctx.getImageData(x, y, 1, 1).data[1] < 100, 'Missing shape at ' + [x, y]);
+      }
+      for (let i = 0; i < 4; i++) await click('Undo');
+      assert(document.querySelectorAll('input[aria-label^="Layer name:"]').length === 1, 'Unexpected edits after Escape');
+    });
     await check('Arrow preview follows the pointer at layer opacity and cancels without painting', async () => {
       await click('Add blank layer');
       await sliderTo(document.querySelector('[role=slider][aria-label="Layer opacity"]'), 50);
       await click('Arrow');
+      [...document.querySelectorAll('label')].find(label => label.textContent.includes('Paint on active layer')).click();
+      await idle();
       const { emit, pixel } = drawingPointer('pen');
       const start = { x: 60, y: 60 }, end = { x: 330, y: 60 };
       emit('pointerdown', start);

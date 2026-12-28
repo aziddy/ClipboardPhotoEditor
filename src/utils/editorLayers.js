@@ -1,3 +1,4 @@
+import { drawShapeLayer, hitsShape, isShapeLayer } from './drawingShapes';
 import { drawTextLayer, isTextLayer } from './textLayers';
 
 export const HISTORY_LIMIT = 30;
@@ -51,6 +52,10 @@ const cloneCanvas = (source) => {
 export const cloneLayer = (layer) => ({
   ...layer,
   transform: [...layer.transform],
+  ...(isShapeLayer(layer) ? {
+    shape: { ...layer.shape, from: { ...layer.shape.from }, to: { ...layer.shape.to } },
+    sourceBounds: { ...layer.sourceBounds },
+  } : {}),
   ...(isTextLayer(layer) ? {
     text: { ...layer.text },
     textLayout: { ...layer.textLayout, lines: [...layer.textLayout.lines] },
@@ -214,7 +219,7 @@ const getBoundsFromPoints = (points) => {
 
 // Opaque content bounds in the layer's own (source bitmap) coordinates.
 export const getLayerSourceBounds = (layer) => (
-  layer.rasterId || isTextLayer(layer) ? layer.sourceBounds : getLayerBounds(layer.canvas)
+  layer.rasterId || isTextLayer(layer) || isShapeLayer(layer) ? layer.sourceBounds : getLayerBounds(layer.canvas)
 );
 
 export const getLayerDocumentBounds = (layer) => {
@@ -228,11 +233,16 @@ export const getLayerDocumentBounds = (layer) => {
 };
 
 // Topmost visible layer whose content contains the document point.
-export const findLayerAtPoint = (doc, point, predicate = () => true) => [...doc.layers].reverse().find((layer) => {
+export const findLayerAtPoint = (doc, point, predicate = () => true, tolerance = 0) => [...doc.layers].reverse().find((layer) => {
   if (!layer.visible || layer.opacity <= 0 || !predicate(layer)) return false;
   const bounds = getLayerSourceBounds(layer);
   if (!bounds) return false;
-  const local = transformPoint(invertTransform(layer.transform), point);
+  const inverse = invertTransform(layer.transform);
+  const local = transformPoint(inverse, point);
+  if (isShapeLayer(layer)) {
+    const scale = Math.max(Math.hypot(inverse[0], inverse[1]), Math.hypot(inverse[2], inverse[3]));
+    return hitsShape(layer.shape, local, tolerance * scale);
+  }
   return local.x >= bounds.x && local.y >= bounds.y &&
     local.x <= bounds.x + bounds.width && local.y <= bounds.y + bounds.height;
 });
@@ -347,6 +357,7 @@ export const renderLayer = (ctx, layer, transformDraft = null, resizeScale = nul
   if (resizeScale) ctx.scale(resizeScale.x, resizeScale.y);
   ctx.transform(...transformedLayer.transform);
   if (isTextLayer(layer)) drawTextLayer(ctx, layer);
+  else if (isShapeLayer(layer)) drawShapeLayer(ctx, layer);
   else ctx.drawImage(layer.canvas, 0, 0);
   ctx.restore();
 };
@@ -396,7 +407,7 @@ export const cropFromEdges = (left, top, right, bottom, doc) => {
 export const cropDocument = (doc, crop) => {
   const safeCrop = cropFromEdges(crop.x, crop.y, crop.x + crop.width, crop.y + crop.height, doc);
   const layers = doc.layers.map((layer) => {
-    if (isTextLayer(layer)) return translateLayer(layer, -safeCrop.x, -safeCrop.y);
+    if (isTextLayer(layer) || isShapeLayer(layer)) return translateLayer(layer, -safeCrop.x, -safeCrop.y);
     const canvas = createCanvas(layer.canvas.width, layer.canvas.height);
     const ctx = canvas.getContext('2d');
     ctx.save();

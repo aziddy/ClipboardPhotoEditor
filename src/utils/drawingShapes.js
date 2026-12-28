@@ -60,3 +60,65 @@ export const drawShape = (ctx, { segments, rect }) => {
   }
   ctx.stroke();
 };
+
+export const isShapeLayer = (layer) => layer?.type === 'shape';
+
+export const updateShapeLayer = (layer, changes) => {
+  const shape = { ...layer.shape, ...changes };
+  const { type, from, to, size } = shape;
+  const points = shapeGeometry(type, from, to, size).segments.flat();
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const x = Math.floor(Math.min(...xs) - size / 2);
+  const y = Math.floor(Math.min(...ys) - size / 2);
+  const width = Math.ceil(Math.max(...xs) + size / 2) - x;
+  const height = Math.ceil(Math.max(...ys) + size / 2) - y;
+  return { ...layer, type: 'shape', shape, sourceBounds: { x, y, width, height } };
+};
+
+export const drawShapeLayer = (ctx, { shape }) => {
+  const { type, from, to, size, color } = shape;
+  ctx.lineWidth = size;
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  drawShape(ctx, shapeGeometry(type, from, to, size));
+};
+
+export const shapeHandles = ({ type, from, to }) => type === SHAPES.RECTANGLE
+  ? [from, { x: to.x, y: from.y }, to, { x: from.x, y: to.y }]
+  : [from, to];
+
+export const reshapeLayer = (layer, index, point) => {
+  const { type, from, to } = layer.shape;
+  const start = { ...from };
+  const end = { ...to };
+  if (type === SHAPES.RECTANGLE) {
+    // Each corner owns one horizontal and one vertical coordinate.
+    (index === 0 || index === 3 ? start : end).x = point.x;
+    (index === 0 || index === 1 ? start : end).y = point.y;
+  } else {
+    Object.assign(index === 0 ? start : end, point);
+  }
+  if (!hasShapeExtent(type, start, end) || (start.x === from.x && start.y === from.y && end.x === to.x && end.y === to.y)) return layer;
+  return updateShapeLayer(layer, { from: start, to: end });
+};
+
+// Distance to the actual path, including rounded corners and both arrow wings.
+export const hitsShape = ({ type, from, to, size }, point, tolerance = 0) => {
+  const { segments, rect } = shapeGeometry(type, from, to, size);
+  const reach = size / 2 + tolerance;
+  if (rect) {
+    const { x, y, width, height, radius } = rect;
+    const dx = Math.abs(point.x - x - width / 2) - width / 2 + radius;
+    const dy = Math.abs(point.y - y - height / 2) - height / 2 + radius;
+    const distance = Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0);
+    return Math.abs(distance - radius) <= reach;
+  }
+  return segments.some(([a, b]) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy) <= reach;
+  });
+};

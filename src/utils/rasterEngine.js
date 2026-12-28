@@ -2,7 +2,7 @@ import {
   MAX_DIMENSION, createLayerId, invertTransform, multiplyTransforms, transformPoint,
 } from './editorLayers';
 import { drawTextLayer, isTextLayer } from './textLayers';
-import { drawShape, hasShapeExtent, isShape, shapeGeometry } from './drawingShapes';
+import { drawShapeLayer, isShapeLayer, drawShape, hasShapeExtent, isShape, shapeGeometry } from './drawingShapes';
 import {
   RasterCache, TILE_SIZE, RASTER_MEMORY_LIMIT, RASTER_DIRTY_LIMIT,
   RASTER_SCRATCH_RESERVE, storageFull,
@@ -167,10 +167,15 @@ export class RasterEngine {
 
   async blank({ width, height }) { return this.describe(this.createVersion(width, height)); }
 
-  async rasterizeText({ layer }) {
-    if (!isTextLayer(layer)) throw new Error('Select a text layer to convert.');
-    const { width, height } = layer.textLayout;
-    if (width > MAX_DIMENSION || height > MAX_DIMENSION) throw new Error('Text exceeds the image size limit.');
+  async rasterizeLayer({ layer }) {
+    if (!isTextLayer(layer) && !isShapeLayer(layer)) throw new Error('Select a text or shape layer to convert.');
+    const bounds = layer.sourceBounds;
+    if (isTextLayer(layer) && (bounds.width > MAX_DIMENSION || bounds.height > MAX_DIMENSION)) {
+      throw new Error('Text exceeds the image size limit.');
+    }
+    const width = Math.min(MAX_DIMENSION, bounds.width);
+    const height = Math.min(MAX_DIMENSION, bounds.height);
+    const placement = [bounds.width / width, 0, 0, bounds.height / height, bounds.x, bounds.y];
     // Rasterize one tile at a time rather than allocating a potentially huge
     // temporary bitmap. Keep placement/opacity on the layer, not in its pixels.
     const version = this.createVersion(width, height);
@@ -182,14 +187,17 @@ export class RasterEngine {
           const canvas = surface(Math.min(TILE_SIZE, width - x), Math.min(TILE_SIZE, height - y));
           try {
             const ctx = canvas.getContext('2d');
-            ctx.translate(-x, -y); drawTextLayer(ctx, layer);
+            ctx.translate(-x, -y);
+            ctx.transform(...invertTransform(placement));
+            if (isShapeLayer(layer)) drawShapeLayer(ctx, layer);
+            else drawTextLayer(ctx, layer);
             await this.saveTile(version, 0, x / TILE_SIZE, y / TILE_SIZE, canvas);
             changed.add(tileKey(x / TILE_SIZE, y / TILE_SIZE));
           } finally { releaseCanvas(canvas); }
         }
       }
       await this.buildMips(version, changed);
-      return this.describe(version);
+      return { ...this.describe(version), transform: multiplyTransforms(layer.transform, placement) };
     } catch (error) {
       this.pending.delete(version.id); this.versions.delete(version.id);
       await this.collect(); throw error;
@@ -529,6 +537,7 @@ export class RasterEngine {
   }
 
   async beginStroke({ layer, point, size, color, erase, shape, strokeId, sequence = 0 }) {
+    if (isShapeLayer(layer)) throw new Error('Convert the shape to an image layer before drawing on it.');
     if (isTextLayer(layer)) throw new Error('Convert text to an image layer before drawing on it.');
     if (this.stroke) throw new Error('Finish the current stroke first.');
     if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error('The stroke sequence is invalid.');
@@ -663,7 +672,7 @@ export class RasterEngine {
     const created = [];
     try {
       for (const layer of doc.layers) {
-        if (isTextLayer(layer)) {
+        if (isTextLayer(layer) || isShapeLayer(layer)) {
           layers.push({ ...layer, transform: multiplyTransforms([1, 0, 0, 1, -crop.x, -crop.y], layer.transform) });
           continue;
         }
@@ -706,6 +715,14 @@ export class RasterEngine {
 
   async renderLayer(ctx, layer, view, width, height, fullResolution) {
     if (!layer.visible || layer.opacity <= 0 || !layer.sourceBounds) return;
+    if (isShapeLayer(layer)) {
+      ctx.save();
+      ctx.setTransform(...multiplyTransforms(view, layer.transform));
+      ctx.globalAlpha = layer.opacity / 100;
+      drawShapeLayer(ctx, layer);
+      ctx.restore();
+      return;
+    }
     if (isTextLayer(layer)) {
       const matrix = multiplyTransforms(view, layer.transform);
       ctx.save();
